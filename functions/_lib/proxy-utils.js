@@ -346,9 +346,10 @@ export async function scrapeIndividualPage(input) {
     const height = Number(attribute(tag, 'height')) || 0;
     for (const name of ['data-src', 'data-original', 'data-lazy-src', 'data-original-src', 'data-url', 'src']) {
       const value = attribute(tag, name);
-    if (value) {
-      const lazyPriority = name === 'src' ? 0 : 0.2;
-      addCandidate(value, priority + lazyPriority, width, height);
+      if (value) {
+        const lazyPriority = name === 'src' ? 0 : 0.2;
+        addCandidate(value, priority + lazyPriority, width, height);
+      }
     }
     for (const name of ['srcset', 'data-srcset']) {
       const value = attribute(tag, name);
