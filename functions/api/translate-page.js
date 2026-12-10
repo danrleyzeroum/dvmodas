@@ -2,7 +2,7 @@ import { jsonResponse, optionsResponse, ProxyError, proxyImage } from '../_lib/p
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_REQUEST_BYTES = 15 * 1024 * 1024;
-const GEMINI_URL = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent';
+const GEMINI_URL = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent';
 
 function bytesToBase64(bytes) {
   let binary = '';

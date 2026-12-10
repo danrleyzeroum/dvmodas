@@ -44,13 +44,13 @@
           <label>Categoria<input id="comic-category" type="text" placeholder="Fantasia, aventura…"></label>
           <label class="full-span">Sinopse<textarea id="comic-synopsis" rows="3"></textarea></label>
           <label class="full-span">Capa (URL opcional)<input id="comic-cover" type="url" placeholder="Por padrão, usa a primeira página"></label>
-          <label class="full-span">Chave da API do Gemini (opcional)<input id="gemini-key" type="password" autocomplete="off" placeholder="AIza… ou AQ.…"><small class="field-help">Se ficar vazia ou o Gemini falhar, será usado OCR gratuito com Tesseract e MyMemory. A chave fica salva apenas neste navegador.</small></label>
+          <label class="full-span">Chave da API do Gemini<input id="gemini-key" type="password" autocomplete="off" placeholder="AIza… ou AQ.…"><small class="field-help">Necessária apenas para “Traduzir com Gemini”. A chave fica salva apenas neste navegador. O OCR gratuito não usa esta chave.</small></label>
         </div>
         <label class="manual-urls">Adicionar URLs de imagens (uma por linha)<textarea id="manual-image-urls" rows="3" placeholder="https://.../pagina-1.jpg"></textarea></label>
         <button id="add-urls" class="secondary-button">Adicionar URLs</button>
         <div class="pages-heading"><h3>Páginas <span id="page-count" class="count-pill">0</span></h3><span>Arraste para reordenar não disponível; use os controles de ordem.</span></div>
         <div id="import-pages" class="import-pages"></div>
-        <div class="form-actions"><button id="translate-all" class="secondary-button">Traduzir textos (EN → pt-BR)</button><button id="translate-balloons" class="secondary-button">Traduzir Balões com IA (Auto)</button><button id="download-local" class="secondary-button">Baixar PDF localmente</button><button id="publish-comic" class="primary-button">Publicar no site</button></div>
+        <div class="form-actions"><button id="translate-all" class="secondary-button">Traduzir textos (EN → pt-BR)</button><button id="translate-balloon-gemini" class="secondary-button">Traduzir com Gemini (IA)</button><button id="translate-balloon-ocr" class="secondary-button">Traduzir com OCR (Grátis)</button><button id="download-local" class="secondary-button">Baixar PDF localmente</button><button id="publish-comic" class="primary-button">Publicar no site</button></div>
         <p id="publish-status" class="message" aria-live="polite"></p>
       </section>
 

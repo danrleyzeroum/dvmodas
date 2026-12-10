@@ -388,7 +388,7 @@
     let result;
     try { result = await response.json(); }
     catch { throw new Error(`Resposta inválida do Gemini (HTTP ${response.status}).`); }
-    if (!response.ok) throw new Error(result.error || `Gemini respondeu HTTP ${response.status}.`);
+    if (!response.ok) throw new Error(`${result.error || 'Falha ao traduzir com Gemini.'} (HTTP ${response.status})`);
     if (!Array.isArray(result.balloons)) throw new Error('Resposta da IA sem lista de balões.');
     return result.balloons;
   }
@@ -414,56 +414,54 @@
       status('publish-status', `Não foi possível salvar a chave no navegador: ${error.message}`, true);
     }
   });
-  $('translate-balloons').addEventListener('click', async () => {
-    const apiKey = $('gemini-key').value.trim();
+  async function runBalloonTranslation(engine) {
+    const apiKey = engine === 'gemini' ? $('gemini-key').value.trim() : '';
     if (!state.pages.length) { status('publish-status', 'Adicione ao menos uma página antes de traduzir.', true); return; }
-    $('translate-balloons').disabled = true;
+    if (engine === 'gemini' && !apiKey) {
+      status('publish-status', 'Informe a chave da API do Gemini para usar este motor.', true);
+      return;
+    }
+    const buttons = [$('translate-balloon-gemini'), $('translate-balloon-ocr')];
+    buttons.forEach((button) => { button.disabled = true; });
     const failures = [];
     let geminiPages = 0;
     let ocrPages = 0;
     try {
       for (let index = 0; index < state.pages.length; index++) {
         const page = state.pages[index];
-        let balloons;
-        let engine;
-        let geminiFailure = '';
         try {
-          if (apiKey) {
+          let balloons;
+          if (engine === 'gemini') {
             status('publish-status', `Traduzindo balões com Gemini — página ${index + 1} de ${state.pages.length}…`);
-            try {
-              balloons = await translateBalloonsWithGemini(page, apiKey);
-              engine = 'Gemini';
-            } catch (geminiError) {
-              geminiFailure = geminiError.message;
-              status('publish-status', `Gemini falhou na página ${index + 1} (${geminiError.message}); iniciando OCR gratuito…`);
-              balloons = await translateBalloonsWithOcr(page, index + 1, state.pages.length);
-              engine = 'OCR gratuito';
-            }
+            balloons = await translateBalloonsWithGemini(page, apiKey);
+            geminiPages++;
           } else {
-            status('publish-status', `Sem chave Gemini: iniciando OCR gratuito na página ${index + 1} de ${state.pages.length}…`);
+            status('publish-status', `Traduzindo com OCR gratuito — página ${index + 1} de ${state.pages.length}…`);
             balloons = await translateBalloonsWithOcr(page, index + 1, state.pages.length);
-            engine = 'OCR gratuito';
+            ocrPages++;
           }
           page.balloons = balloons;
           page.balloonMode = true;
           page.pt = JSON.stringify(balloons);
-          if (engine === 'Gemini') geminiPages++;
-          else ocrPages++;
         } catch (error) {
-          const detail = geminiFailure ? `Gemini: ${geminiFailure}; OCR: ${error.message}` : error.message;
-          failures.push(`Página ${index + 1}: ${detail}`);
+          failures.push(`Página ${index + 1}: ${error.message}`);
         }
       }
       renderPages();
-      const engines = [geminiPages && `${geminiPages} com Gemini`, ocrPages && `${ocrPages} com OCR gratuito`].filter(Boolean).join(', ');
-      status('publish-status', `${engines ? `Concluído: ${engines}. ` : ''}${failures.length ? `Falhas: ${failures.join(' | ')}` : 'Revise e edite os textos antes de publicar.'}`, failures.length > 0);
-      if (ocrPages && apiKey) toast(`Gemini falhou — ${ocrPages} página(s) traduzida(s) com OCR gratuito.`);
-      else if (ocrPages) toast(`Traduzido com OCR gratuito em ${ocrPages} página(s).`);
-      else if (geminiPages) toast(`Traduzido com Gemini em ${geminiPages} página(s).`);
+      const count = engine === 'gemini' ? geminiPages : ocrPages;
+      const label = engine === 'gemini' ? 'Gemini' : 'OCR gratuito';
+      if (failures.length) {
+        status('publish-status', `${count ? `${count} página(s) traduzida(s) com ${label}. ` : ''}Falhas: ${failures.join(' | ')}`, true);
+      } else {
+        status('publish-status', `${count} página(s) traduzida(s) com ${label}. Revise e edite os textos antes de publicar.`);
+        toast(`Traduzido com ${label}.`);
+      }
     } finally {
-      $('translate-balloons').disabled = false;
+      buttons.forEach((button) => { button.disabled = false; });
     }
-  });
+  }
+  $('translate-balloon-gemini').addEventListener('click', () => runBalloonTranslation('gemini'));
+  $('translate-balloon-ocr').addEventListener('click', () => runBalloonTranslation('ocr'));
 
   async function imageBlob(page) {
     const response = await fetch(imageProxyUrl(page.src, page.referer));
