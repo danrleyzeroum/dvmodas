@@ -21,7 +21,8 @@ window.QIA_CONFIG = Object.freeze({
       name: 'nome',
       category: 'categoria',
       synopsis: 'sinopse',
-      cover: 'capa_url'
+      cover: 'capa_url',
+      status: 'status'
     },
     page: {
       comicId: 'quadrinho_id',

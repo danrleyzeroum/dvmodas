@@ -111,7 +111,7 @@ function validateTarget(input) {
   return target;
 }
 
-async function fetchRemote(input, accept, referer) {
+async function fetchRemote(input, accept, referer, fetchOptions = {}) {
   let target = validateTarget(input);
   let validReferer = referer;
   if (validReferer) {
@@ -132,7 +132,8 @@ async function fetchRemote(input, accept, referer) {
           'User-Agent': USER_AGENT,
           Referer: validReferer || `${target.origin}/`
         },
-        redirect: 'manual'
+        redirect: 'manual',
+        ...fetchOptions
       });
     } catch (error) {
       throw new ProxyError(`Falha ao buscar o endereço remoto: ${error.message}`, 502);
@@ -420,7 +421,9 @@ export async function scrapeIndividualPage(input) {
 }
 
 export async function proxyImage(input, referer) {
-  const { response } = await fetchRemote(input, 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8', referer);
+  const { response } = await fetchRemote(input, 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8', referer, {
+    cf: { cacheTtl: 86400, cacheEverything: true }
+  });
   const contentType = response.headers.get('Content-Type') || 'application/octet-stream';
   if (!contentType.toLowerCase().startsWith('image/')) {
     await response.body?.cancel();
@@ -446,7 +449,7 @@ export async function proxyImage(input, referer) {
   }));
   const headers = new Headers(CORS_HEADERS);
   headers.set('Content-Type', contentType);
-  headers.set('Cache-Control', 'public, max-age=3600');
+  headers.set('Cache-Control', 'public, max-age=86400, s-maxage=86400, stale-while-revalidate=604800');
   headers.set('X-Content-Type-Options', 'nosniff');
   return new Response(limitedBody, { status: 200, headers });
 }

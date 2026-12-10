@@ -144,7 +144,8 @@
         [seriesCols.name]: cleanName,
         [seriesCols.category]: String(category || '').trim() || null,
         [seriesCols.synopsis]: String(synopsis || '').trim() || null,
-        [seriesCols.cover]: String(cover || '').trim() || null
+        [seriesCols.cover]: String(cover || '').trim() || null,
+        [seriesCols.status]: 'Em andamento'
       };
       const { data, error } = await client.from(config.tables.series).insert(payload).select('*').single();
       if (error) throw error;
@@ -163,6 +164,50 @@
     $('series-form').reset();
     $('save-series').textContent = 'Cadastrar série';
   }
+  function editSeries(id) {
+    const series = getSeriesById(id);
+    if (!series) return;
+    activateAdminTab('series');
+    state.editingSeriesId = series[seriesCols.id];
+    $('series-name').value = series[seriesCols.name] || '';
+    $('series-category').value = series[seriesCols.category] || '';
+    $('series-synopsis').value = series[seriesCols.synopsis] || '';
+    $('series-cover').value = series[seriesCols.cover] || '';
+    $('series-completion-status').value = series[seriesCols.status] || 'Em andamento';
+    $('save-series').textContent = 'Salvar alterações';
+    $('series-name').focus();
+  }
+  async function addEpisodeToSeries(id) {
+    const series = getSeriesById(id);
+    if (!series) return;
+    saveActiveChapterDraft();
+    state.activeSeriesChapter = null;
+    state.pages = [];
+    state.sourceUrl = '';
+    state.autoEpisodeTitle = '';
+    $('source-url').value = '';
+    $('scrape-mode').value = 'chapter';
+    $('comic-title').value = '';
+    $('comic-cover').value = '';
+    $('comic-synopsis').value = series[seriesCols.synopsis] || '';
+    $('comic-category').value = series[seriesCols.category] || '';
+    $('episode-order').value = '';
+    $('comic-ptbr').checked = false;
+    $('series-ptbr').checked = false;
+    renderSeriesSelect('comic-series', series[seriesCols.id]);
+    renderPages();
+    activateAdminTab('import');
+    try {
+      const nextOrder = await getNextEpisodeOrder(series[seriesCols.id]);
+      $('episode-order').value = String(nextOrder);
+      state.autoEpisodeTitle = `Episódio ${nextOrder}`;
+      $('comic-title').value = state.autoEpisodeTitle;
+      $('comic-title').focus();
+      status('publish-status', `Pronto para adicionar ${state.autoEpisodeTitle} a ${series[seriesCols.name]}.`);
+    } catch (error) {
+      status('publish-status', `Não foi possível calcular o próximo episódio: ${error.message}`, true);
+    }
+  }
   function renderSeriesManagement() {
     $('admin-series-list').innerHTML = state.series.map((series) => {
       const id = series[seriesCols.id];
@@ -172,22 +217,15 @@
         (!comic[comicCols.seriesId] && String(comic[comicCols.series] || '').trim().toLocaleLowerCase('pt-BR') === name)
       ).length;
       return `<article class="admin-series-item">
-        <div><strong>${escapeHtml(series[seriesCols.name])}</strong><span>${escapeHtml(series[seriesCols.category] || '')} · ${count} episódio(s)</span></div>
-        <div class="admin-series-actions"><button type="button" data-edit-series="${escapeHtml(id)}">Editar</button><button type="button" class="delete-series" data-delete-series="${escapeHtml(id)}">Excluir série</button></div>
+        <div><strong>${escapeHtml(series[seriesCols.name])}</strong><span>${escapeHtml(series[seriesCols.category] || '')} · ${escapeHtml(series[seriesCols.status] || 'Em andamento')} · ${count} episódio(s)</span></div>
+        <div class="admin-series-actions"><button type="button" data-add-series-episode="${escapeHtml(id)}">+ Adicionar episódio</button><button type="button" data-edit-series="${escapeHtml(id)}">Editar</button><button type="button" class="delete-series" data-delete-series="${escapeHtml(id)}">Excluir série</button></div>
       </article>`;
     }).join('') || '<p class="message">Ainda não há séries cadastradas.</p>';
     $('admin-series-list').querySelectorAll('[data-edit-series]').forEach((button) => {
-      button.addEventListener('click', () => {
-        const series = getSeriesById(button.dataset.editSeries);
-        if (!series) return;
-        state.editingSeriesId = series[seriesCols.id];
-        $('series-name').value = series[seriesCols.name] || '';
-        $('series-category').value = series[seriesCols.category] || '';
-        $('series-synopsis').value = series[seriesCols.synopsis] || '';
-        $('series-cover').value = series[seriesCols.cover] || '';
-        $('save-series').textContent = 'Salvar alterações';
-        $('series-name').focus();
-      });
+      button.addEventListener('click', () => editSeries(button.dataset.editSeries));
+    });
+    $('admin-series-list').querySelectorAll('[data-add-series-episode]').forEach((button) => {
+      button.addEventListener('click', () => addEpisodeToSeries(button.dataset.addSeriesEpisode));
     });
     $('admin-series-list').querySelectorAll('[data-delete-series]').forEach((button) => {
       button.addEventListener('click', () => deleteSeries(button.dataset.deleteSeries));
@@ -250,7 +288,8 @@
       [seriesCols.name]: name,
       [seriesCols.category]: $('series-category').value.trim() || null,
       [seriesCols.synopsis]: $('series-synopsis').value.trim() || null,
-      [seriesCols.cover]: $('series-cover').value.trim() || null
+      [seriesCols.cover]: $('series-cover').value.trim() || null,
+      [seriesCols.status]: $('series-completion-status').value
     };
     const submit = $('save-series');
     submit.disabled = true;
@@ -408,6 +447,14 @@
       })) : []
     }));
   }
+  function isPagePtBr(page, batchIsPtBr = false, includeComicFlag = true) {
+    return Boolean(batchIsPtBr || page?.ptBr || (includeComicFlag && $('comic-ptbr').checked));
+  }
+  function hasTranslatedBalloons(page) {
+    return Boolean(page.balloonMode && page.balloons?.some((balloon) =>
+      typeof balloon.translated === 'string' && balloon.translated.trim()
+    ));
+  }
   function updateChapterEditedBadge(chapter) {
     const index = state.seriesChapters.indexOf(chapter);
     if (index < 0) return;
@@ -424,6 +471,7 @@
     if (title) chapter.title = title;
     chapter.coverUrl = $('comic-cover').value.trim();
     chapter.sinopse = $('comic-synopsis').value;
+    chapter.ptBr = $('comic-ptbr').checked;
     chapter.pages = clonePages(state.pages);
     chapter.loaded = true;
     if (markEdited) chapter.edited = true;
@@ -439,12 +487,14 @@
       chapter.pages = clonePages(result.pages);
       chapter.coverUrl = chapter.coverUrl || result.pages[0]?.src || '';
       chapter.sinopse = chapter.sinopse || '';
+      chapter.ptBr = Boolean(chapter.ptBr);
       chapter.loaded = true;
     }
     return {
       title: chapter.title,
       coverUrl: chapter.coverUrl || chapter.pages[0]?.src || '',
       sinopse: chapter.sinopse || '',
+      ptBr: Boolean(chapter.ptBr),
       pages: clonePages(chapter.pages)
     };
   }
@@ -481,6 +531,7 @@
       $('comic-title').value = draft.title;
       $('comic-cover').value = draft.coverUrl;
       $('comic-synopsis').value = draft.sinopse;
+      $('comic-ptbr').checked = draft.ptBr;
       state.pages = draft.pages;
       renderPages();
       status('series-status', `${chapter.title}: ${state.pages.length} página(s) pronta(s) para revisar.`);
@@ -504,6 +555,7 @@
   ['comic-title', 'comic-cover', 'comic-synopsis'].forEach((id) => {
     $(id).addEventListener('input', () => saveActiveChapterDraft(true));
   });
+  $('comic-ptbr').addEventListener('change', () => saveActiveChapterDraft(true));
   $('scan-page').addEventListener('click', async () => {
     const url = $('source-url').value.trim();
     if (!url) { status('scan-status', 'Informe o endereço da página que deseja varrer.', true); return; }
@@ -523,7 +575,7 @@
             coverUrl: existing.coverUrl || chapter.coverUrl,
             selected: existing.selected
           } : {
-            ...chapter, pages: null, sinopse: '', edited: false, loaded: false, selected: true
+            ...chapter, pages: null, sinopse: '', ptBr: false, edited: false, loaded: false, selected: true
           };
         });
         state.activeSeriesChapter = null;
@@ -582,6 +634,7 @@
               <input data-balloon-field="translated" data-index="${index}" data-balloon-index="${balloonIndex}" value="${escapeHtml(balloon.translated)}" aria-label="Tradução do balão ${balloonIndex + 1}">
             </div>`).join('') || '<p class="message">Nenhum balão detectado nesta página.</p>'}</div>` :
             `<label>Tradução pt-BR<textarea data-field="pt" data-index="${index}" rows="2" placeholder="Tradução editável">${escapeHtml(page.pt)}</textarea></label>`}
+          <label class="page-ptbr"><input type="checkbox" data-field="ptBr" data-index="${index}" ${page.ptBr ? 'checked' : ''}> pt-BR</label>
         </div>
         <div class="page-controls">
           <button type="button" data-action="up" data-index="${index}" aria-label="Mover para cima" ${index === 0 ? 'disabled' : ''}>↑</button>
@@ -597,10 +650,12 @@
       }, { once: true });
       image.addEventListener('click', () => openPreview(state.pages[index]));
     });
-    $('import-pages').querySelectorAll('[data-field]').forEach((input) => input.addEventListener('input', () => {
-      state.pages[Number(input.dataset.index)][input.dataset.field] = input.value;
-      saveActiveChapterDraft(true);
-    }));
+    $('import-pages').querySelectorAll('[data-field]').forEach((input) => {
+      input.addEventListener(input.type === 'checkbox' ? 'change' : 'input', () => {
+        state.pages[Number(input.dataset.index)][input.dataset.field] = input.type === 'checkbox' ? input.checked : input.value;
+        saveActiveChapterDraft(true);
+      });
+    });
     $('import-pages').querySelectorAll('[data-balloon-field]').forEach((input) => input.addEventListener('input', () => {
       const page = state.pages[Number(input.dataset.index)];
       const balloon = page.balloons[Number(input.dataset.balloonIndex)];
@@ -817,9 +872,32 @@
   function wait(milliseconds) {
     return new Promise((resolve) => setTimeout(resolve, milliseconds));
   }
+  async function translatePageWithFallback(page, apiKey, pageNumber, pageCount, progressId = 'publish-status') {
+    let geminiError = null;
+    if (apiKey) {
+      try {
+        const balloons = await translateBalloonsWithGemini(page, apiKey, pageNumber, pageCount, progressId);
+        return { balloons, engine: 'Gemini' };
+      } catch (error) {
+        geminiError = error;
+      }
+    } else {
+      geminiError = new Error('Chave Gemini não informada');
+    }
+
+    const attempts = geminiError.attempts || (apiKey ? 1 : 0);
+    status(progressId, `Página ${pageNumber}: Gemini indisponível ou falhou${attempts ? ` após ${attempts} tentativa(s)` : ''} — tentando OCR gratuito…`);
+    try {
+      const balloons = await translateBalloonsWithOcr(page, pageNumber, pageCount);
+      status(progressId, `Página ${pageNumber}: ${apiKey ? `Gemini falhou após ${attempts} tentativa(s)` : 'Sem chave Gemini'} — traduzida com OCR.`);
+      return { balloons, engine: 'OCR gratuito' };
+    } catch (ocrError) {
+      throw new Error(`Gemini: ${geminiError.message}; OCR: ${ocrError.message}`);
+    }
+  }
   async function translateBalloonsWithGemini(page, apiKey, pageNumber, pageCount, progressId = 'publish-status') {
     const retryDelays = [3000, 6000, 10000];
-    for (let retry = 0; ; retry++) {
+    for (let attempt = 1; attempt <= 3; attempt++) {
       const response = await fetch('/api/translate-page', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -831,35 +909,46 @@
       const result = payload && typeof payload === 'object' ? payload : {};
       if (!response.ok) {
         const message = result.error || `Gemini respondeu HTTP ${response.status}.`;
-        if ([429, 503].includes(response.status) && retry < retryDelays.length) {
-          status(progressId, `Página ${pageNumber} de ${pageCount}: servidor ocupado (HTTP ${response.status}), tentando novamente (${retry + 1}/${retryDelays.length})…`);
-          await wait(retryDelays[retry]);
+        const retryable = [429, 503].includes(response.status);
+        if (retryable && attempt < 3) {
+          status(progressId, `Página ${pageNumber} de ${pageCount}: servidor ocupado (HTTP ${response.status}), tentando novamente (${attempt + 1}/3)…`);
+          await wait(retryDelays[attempt - 1]);
           continue;
         }
-        throw new Error(`${message} (HTTP ${response.status})`);
+        const failure = new Error(`${message} (HTTP ${response.status})`);
+        failure.attempts = attempt;
+        if (retryable) {
+          status(progressId, `Página ${pageNumber} de ${pageCount}: tentativa ${attempt}/3 falhou; aguardando antes do OCR…`);
+          await wait(retryDelays[2]);
+        }
+        throw failure;
       }
       if (!Array.isArray(result.balloons)) throw new Error('Resposta da IA sem lista de balões.');
       return result.balloons;
     }
+    throw new Error('Gemini excedeu o limite de tentativas.');
   }
   async function translateSinglePage(index, button) {
     const apiKey = $('gemini-key').value.trim();
+    const page = state.pages[index];
+    if (isPagePtBr(page)) {
+      status('publish-status', `Página ${index + 1} marcada como pt-BR; tradução ignorada.`);
+      return;
+    }
     if (!apiKey) {
       status('publish-status', 'Informe a chave da API do Gemini para traduzir esta página.', true);
       return;
     }
-    const page = state.pages[index];
     button.disabled = true;
     setSeriesOpenButtonsDisabled(true);
     try {
-      status('publish-status', `Traduzindo a página ${index + 1} com Gemini…`);
-      const balloons = await translateBalloonsWithGemini(page, apiKey, index + 1, state.pages.length);
-      page.balloons = balloons;
+      const result = await translatePageWithFallback(page, apiKey, index + 1, state.pages.length);
+      page.balloons = result.balloons;
       page.balloonMode = true;
-      page.pt = JSON.stringify(balloons);
+      page.pt = JSON.stringify(result.balloons);
       saveActiveChapterDraft(true);
       renderPages();
-      status('publish-status', `Página ${index + 1} traduzida com Gemini.`);
+      status('publish-status', `Página ${index + 1} traduzida com ${result.engine}.`);
     } catch (error) {
       status('publish-status', `Falha ao traduzir a página ${index + 1}: ${error.message}`, true);
     } finally {
@@ -868,7 +957,8 @@
     }
   }
   $('translate-all').addEventListener('click', async () => {
-    const candidates = state.pages.map((page, index) => ({ page, index })).filter(({ page }) => page.en.trim() && !page.pt.trim());
+    const candidates = state.pages.map((page, index) => ({ page, index }))
+      .filter(({ page }) => !isPagePtBr(page) && page.en.trim() && !page.pt.trim());
     if (!candidates.length) { status('publish-status', 'Preencha o texto original nas páginas que deseja traduzir.'); return; }
     $('translate-all').disabled = true;
     setSeriesOpenButtonsDisabled(true);
@@ -895,17 +985,15 @@
   async function runBalloonTranslation(engine) {
     const apiKey = engine === 'gemini' ? $('gemini-key').value.trim() : '';
     if (!state.pages.length) { status('publish-status', 'Adicione ao menos uma página antes de traduzir.', true); return; }
-    if (engine === 'gemini' && !apiKey) {
-      status('publish-status', 'Informe a chave da API do Gemini para usar este motor.', true);
-      return;
-    }
-    const pages = state.pages.map((page, index) => ({ page, index })).filter(({ page }) =>
-      engine !== 'gemini' || !page.balloonMode ||
-      !page.balloons?.some((balloon) => typeof balloon.translated === 'string' && balloon.translated.trim())
-    );
+    const pages = state.pages.map((page, index) => ({ page, index }))
+      .filter(({ page }) => !isPagePtBr(page) && !hasTranslatedBalloons(page));
     const skipped = state.pages.length - pages.length;
     if (!pages.length) {
-      status('publish-status', 'Todas as páginas já têm balões traduzidos; nada a traduzir.');
+      status('publish-status', 'Todas as páginas já têm balões traduzidos ou estão marcadas como pt-BR.');
+      return;
+    }
+    if (engine === 'gemini' && !apiKey) {
+      status('publish-status', 'Informe a chave da API do Gemini para usar este motor.', true);
       return;
     }
     const buttons = [$('translate-balloon-gemini'), $('translate-balloon-ocr')];
@@ -923,9 +1011,10 @@
         try {
           let balloons;
           if (engine === 'gemini') {
-            status('publish-status', `Traduzindo balões com Gemini — página ${index + 1} de ${state.pages.length}…`);
-            balloons = await translateBalloonsWithGemini(page, apiKey, index + 1, state.pages.length);
-            geminiPages++;
+            const result = await translatePageWithFallback(page, apiKey, index + 1, state.pages.length);
+            balloons = result.balloons;
+            if (result.engine === 'Gemini') geminiPages++;
+            else ocrPages++;
           } else {
             status('publish-status', `Traduzindo com OCR gratuito — página ${index + 1} de ${state.pages.length}…`);
             balloons = await translateBalloonsWithOcr(page, index + 1, state.pages.length);
@@ -940,13 +1029,15 @@
         }
       }
       renderPages();
-      const count = engine === 'gemini' ? geminiPages : ocrPages;
-      const label = engine === 'gemini' ? 'Gemini' : 'OCR gratuito';
+      const count = engine === 'gemini' ? geminiPages + ocrPages : ocrPages;
+      const label = engine === 'gemini'
+        ? `${geminiPages} com Gemini e ${ocrPages} com OCR`
+        : 'OCR gratuito';
       if (failures.length) {
-        status('publish-status', `${count ? `${count} página(s) traduzida(s) com ${label}. ` : ''}${skipped ? `${skipped} já traduzida(s) ignorada(s). ` : ''}Falhas: ${failures.join(' | ')}`, true);
+        status('publish-status', `${count ? `${count} página(s) traduzida(s): ${label}. ` : ''}${skipped ? `${skipped} página(s) ignorada(s). ` : ''}Falhas: ${failures.join(' | ')}`, true);
       } else {
-        status('publish-status', `${count} página(s) traduzida(s) com ${label}. ${skipped ? `${skipped} já traduzida(s) ignorada(s). ` : ''}Revise e edite os textos antes de publicar.`);
-        toast(`Traduzido com ${label}.`);
+        status('publish-status', `${count} página(s) traduzida(s): ${label}. ${skipped ? `${skipped} página(s) já traduzida(s) ou pt-BR ignorada(s). ` : ''}Revise e edite os textos antes de publicar.`);
+        toast(engine === 'gemini' ? `Gemini e OCR: ${count} página(s) traduzida(s).` : `OCR: ${count} página(s) traduzida(s).`);
       }
     } finally {
       buttons.forEach((button) => { button.disabled = false; });
@@ -996,7 +1087,7 @@
     const title = $('comic-title').value.trim() || 'quadrinho';
     pdf.save(`${title.replace(/[\\/:*?"<>|]+/g, '-').trim() || 'quadrinho'}.pdf`);
   }
-  async function publishComicRecord({ title, seriesId, seriesName, episodeOrder, category, synopsis, cover, pages }) {
+  async function publishComicRecord({ title, seriesId, seriesName, episodeOrder, category, synopsis, cover, pages, skipTranslation = false }) {
     if (!title) throw new Error('Informe o título do quadrinho.');
     if (!pages.length) throw new Error('Adicione ao menos uma página.');
     const imageUrls = pages.map((page, index) => {
@@ -1031,7 +1122,8 @@
       [pageCols.number]: index + 1,
       [pageCols.image]: imageUrls[index],
       [pageCols.english]: (page.en || '').trim() || (page.balloonMode ? (page.balloons || []).map((balloon) => balloon.original).filter(Boolean).join('\n') : null),
-      [pageCols.portuguese]: page.balloonMode ? JSON.stringify(page.balloons || []) : (page.pt || '').trim() || null
+      [pageCols.portuguese]: skipTranslation || page.ptBr ? null :
+        (page.balloonMode ? JSON.stringify(page.balloons || []) : (page.pt || '').trim() || null)
     }));
     const { error: pagesError } = await client.from(config.tables.pages).insert(rows);
     if (pagesError) {
@@ -1051,22 +1143,19 @@
     saveActiveChapterDraft();
     const chapters = state.seriesChapters.filter((chapter) => chapter.selected);
     const autoTranslate = $('series-auto-translate').checked;
+    const batchIsPtBr = $('series-ptbr').checked;
     const apiKey = autoTranslate ? $('gemini-key').value.trim() : '';
     if (!chapters.length) { status('series-status', 'Marque ao menos um capítulo para importar.', true); return; }
-    if (autoTranslate && !apiKey) {
-      status('series-status', 'Informe a chave Gemini ou desmarque a tradução automática.', true);
-      return;
-    }
-
     const button = $('import-series-selected');
     button.disabled = true;
     $('rename-series-episodes').disabled = true;
     setSeriesOpenButtonsDisabled(true);
     const failures = [];
+    const translationWarnings = [];
     let imported = 0;
     try {
       const selectedSeries = getSeriesById($('comic-series').value);
-      const requestedSeriesName = state.seriesTitle || selectedSeries?.[seriesCols.name];
+      const requestedSeriesName = selectedSeries?.[seriesCols.name] || state.seriesTitle;
       const firstCover = chapters[0]?.coverUrl || '';
       const chapterImportSeries = await findOrCreateSeries(
         requestedSeriesName,
@@ -1081,7 +1170,7 @@
       let nextEpisodeOrder = await getNextEpisodeOrder(chapterImportSeries[seriesCols.id]);
       $('episode-order').value = String(nextEpisodeOrder);
       for (let chapterIndex = 0; chapterIndex < chapters.length; chapterIndex++) {
-        if (chapterIndex > 0) await wait(1500);
+        if (chapterIndex > 0) await wait(3000);
         const chapter = chapters[chapterIndex];
         try {
           status('series-status', `Importando capítulo ${chapterIndex + 1} de ${chapters.length}: ${chapter.title}…`);
@@ -1091,15 +1180,20 @@
             for (let pageIndex = 0; pageIndex < pages.length; pageIndex++) {
               if (pageIndex > 0) await wait(1500);
               const page = pages[pageIndex];
-              if (page.balloonMode && page.balloons?.some((balloon) => balloon.translated?.trim())) continue;
-              status('series-status', `Traduzindo ${chapter.title}: página ${pageIndex + 1} de ${pages.length}…`);
-              page.balloons = await translateBalloonsWithGemini(page, apiKey, pageIndex + 1, pages.length, 'series-status');
-              page.balloonMode = true;
-              page.pt = JSON.stringify(page.balloons);
-              chapter.pages = clonePages(pages);
-              chapter.loaded = true;
-              chapter.edited = true;
-              updateChapterEditedBadge(chapter);
+              if (isPagePtBr(page, batchIsPtBr || chapter.ptBr, false) || hasTranslatedBalloons(page)) continue;
+              try {
+                const result = await translatePageWithFallback(page, apiKey, pageIndex + 1, pages.length, 'series-status');
+                page.balloons = result.balloons;
+                page.balloonMode = true;
+                page.pt = JSON.stringify(result.balloons);
+                chapter.pages = clonePages(pages);
+                chapter.loaded = true;
+                chapter.edited = true;
+                updateChapterEditedBadge(chapter);
+              } catch (error) {
+                translationWarnings.push(`${chapter.title}, página ${pageIndex + 1}: ${error.message}`);
+                status('series-status', `${chapter.title}, página ${pageIndex + 1}: Gemini e OCR falharam; o capítulo será publicado sem essa tradução.`);
+              }
             }
           }
           await publishComicRecord({
@@ -1110,7 +1204,8 @@
             category: $('comic-category').value.trim() || chapterImportSeries[seriesCols.category],
             synopsis: chapter.sinopse || '',
             cover: chapter.coverUrl || pages[0]?.src,
-            pages
+            pages,
+            skipTranslation: batchIsPtBr || chapter.ptBr
           });
           chapter.selected = false;
           imported++;
@@ -1127,7 +1222,7 @@
     }
     try {
       renderSeriesChapters();
-      status('series-status', `${imported} capítulo(s) importado(s).${failures.length ? ` Falhas: ${failures.join(' | ')}` : ''}`, failures.length > 0);
+      status('series-status', `${imported} capítulo(s) importado(s).${translationWarnings.length ? ` Avisos de tradução (capítulos publicados sem essas traduções): ${translationWarnings.join(' | ')}.` : ''}${failures.length ? ` Falhas: ${failures.join(' | ')}` : ''}`, failures.length > 0);
       if (imported) toast(`${imported} capítulo(s) publicado(s) na série.`);
     } finally {
       button.disabled = false;
@@ -1163,7 +1258,8 @@
         category: $('comic-category').value.trim(),
         synopsis: $('comic-synopsis').value.trim(),
         cover: $('comic-cover').value.trim() || state.pages[0].src,
-        pages: state.pages
+        pages: state.pages,
+        skipTranslation: $('comic-ptbr').checked
       });
       status('publish-status', 'Publicado com sucesso. O quadrinho já está na vitrine.');
       toast('Quadrinho publicado!');
@@ -1218,7 +1314,10 @@
       <section class="admin-library-group">
         <header class="admin-library-heading">
           <div><strong>${escapeHtml(group.name)}</strong><span>${group.comics.length} ${group.comics.length === 1 ? 'episódio' : 'episódios'}</span></div>
-          ${group.key !== 'unassigned' && group.comics.length ? `<button type="button" data-standardize="${groupIndex}">Padronizar nomes (Episódio 1, 2, 3...)</button>` : ''}
+          <div class="admin-library-actions">
+            ${group.series ? `<button type="button" data-add-series-episode="${escapeHtml(group.series[seriesCols.id])}">+ Adicionar episódio</button><button type="button" data-edit-series="${escapeHtml(group.series[seriesCols.id])}">Editar série</button>` : ''}
+            ${group.key !== 'unassigned' && group.comics.length ? `<button type="button" data-standardize="${groupIndex}">Padronizar nomes (Episódio 1, 2, 3...)</button>` : ''}
+          </div>
         </header>
         ${group.comics.map((comic) => {
           const title = comic[comicCols.title] || comic.title || comic.nome || 'Sem título';
@@ -1241,6 +1340,10 @@
     $('admin-library').querySelectorAll('[data-pdf]').forEach((button) => button.addEventListener('click', () => downloadComicPdf(button.dataset.pdf)));
     $('admin-library').querySelectorAll('[data-delete]').forEach((button) => button.addEventListener('click', () => deleteComic(button.dataset.delete)));
     $('admin-library').querySelectorAll('[data-edit-comic]').forEach((button) => button.addEventListener('click', () => openComicEdit(button.dataset.editComic)));
+    $('admin-library').querySelectorAll('[data-edit-series]').forEach((button) => button.addEventListener('click', () => editSeries(button.dataset.editSeries)));
+    $('admin-library').querySelectorAll('[data-add-series-episode]').forEach((button) => {
+      button.addEventListener('click', () => addEpisodeToSeries(button.dataset.addSeriesEpisode));
+    });
     $('admin-library').querySelectorAll('[data-standardize]').forEach((button) => button.addEventListener('click', () => {
       standardizeSeries(Number(button.dataset.standardize));
     }));

@@ -1,7 +1,7 @@
 (() => {
   const config = window.QIA_CONFIG;
   const client = window.supabase.createClient(config.supabaseUrl, config.supabaseAnonKey);
-  const state = { comics: [], series: [], pageCounts: new Map(), seriesGroups: new Map(), current: null, page: 0, zoom: 1, vertical: false, captions: true };
+  const state = { comics: [], series: [], pageCounts: new Map(), seriesGroups: new Map(), current: null, page: 0, zoom: 1, vertical: false, captions: true, preloadImages: [] };
   const $ = (id) => document.getElementById(id);
   const col = config.columns;
   let toastTimer;
@@ -244,6 +244,7 @@
     state.page = 0;
     state.zoom = 1;
     $('reader-pages').scrollTop = 0;
+    state.preloadImages = [];
     $('reader').classList.remove('hidden');
     document.body.style.overflow = 'hidden';
     renderReader();
@@ -266,7 +267,8 @@
         const [ymin, xmin, ymax, xmax] = balloon.box_2d.map((value) => Math.max(0, Math.min(1000, Number(value))));
         return `<div class="reader-balloon" data-balloon-index="${balloonIndex}" data-translation="${escapeHtml(balloon.translated)}" style="left:${xmin / 10}%;top:${ymin / 10}%;width:${(xmax - xmin) / 10}%;height:${(ymax - ymin) / 10}%">${escapeHtml(balloon.translated)}</div>`;
       }).join('');
-      return `<div class="reader-page" data-index="${index}"><div class="page-image-wrap" style="--zoom:${state.zoom}"><img src="${escapeHtml(imageProxyUrl(page.src))}" alt="Página ${index + 1}" loading="${index > 2 ? 'lazy' : 'eager'}">${overlays ? `<div class="reader-balloons">${overlays}</div>` : ''}${caption ? `<div class="translation-bubble">${escapeHtml(caption)}</div>` : ''}</div></div>`;
+      const imageUrl = imageProxyUrl(page.src);
+      return `<div class="reader-page is-loading" data-index="${index}"><div class="page-image-wrap" style="--zoom:${state.zoom}"><div class="page-loading" role="status"><span class="page-loading-spinner"></span><span>Carregando página...</span></div><img src="${escapeHtml(imageUrl)}" data-image-url="${escapeHtml(imageUrl)}" alt="Página ${index + 1}" loading="${index > 2 ? 'lazy' : 'eager'}">${overlays ? `<div class="reader-balloons">${overlays}</div>` : ''}${caption ? `<div class="translation-bubble">${escapeHtml(caption)}</div>` : ''}</div></div>`;
     }).join('');
     $('reader-pages').querySelectorAll('.reader-page img').forEach((img) => {
       img.addEventListener('click', (event) => {
@@ -275,9 +277,70 @@
         const relativeX = (event.clientX - bounds.left) / bounds.width;
         changePage(relativeX < 0.38 ? -1 : 1);
       });
-      img.addEventListener('load', () => fitBalloonText(img.closest('.page-image-wrap')));
-      if (img.complete) fitBalloonText(img.closest('.page-image-wrap'));
+      img.addEventListener('load', () => markReaderImageLoaded(img));
+      img.addEventListener('error', () => retryReaderImage(img));
+      if (img.complete) {
+        if (img.naturalWidth) markReaderImageLoaded(img);
+        else retryReaderImage(img);
+      }
     });
+    preloadUpcomingPages(state.page);
+    handleReaderScroll();
+  }
+  function markReaderImageLoaded(image) {
+    const page = image.closest('.reader-page');
+    page?.classList.remove('is-loading', 'is-error');
+    page?.classList.add('is-loaded');
+    fitBalloonText(image.closest('.page-image-wrap'));
+    if (state.vertical) handleReaderScroll();
+  }
+  function retryReaderImage(image) {
+    const page = image.closest('.reader-page');
+    const attempt = Number(image.dataset.retryCount || 0);
+    if (attempt < 2) {
+      const nextAttempt = attempt + 1;
+      image.dataset.retryCount = String(nextAttempt);
+      page?.classList.remove('is-loaded', 'is-error');
+      page?.classList.add('is-loading');
+      const retryUrl = new URL(image.dataset.imageUrl, window.location.href);
+      retryUrl.searchParams.set('_retry', String(nextAttempt));
+      image.src = retryUrl.href;
+      return;
+    }
+    page?.classList.remove('is-loading', 'is-loaded');
+    page?.classList.add('is-error');
+    const message = page?.querySelector('.page-loading > span:last-child');
+    if (message) message.textContent = 'Não foi possível carregar a página.';
+  }
+  function preloadUpcomingPages(index) {
+    state.preloadImages = [];
+    if (!state.current) return;
+    for (let nextIndex = index + 1; nextIndex <= Math.min(index + 2, state.current.pages.length - 1); nextIndex++) {
+      const image = new Image();
+      image.decoding = 'async';
+      image.src = imageProxyUrl(state.current.pages[nextIndex].src);
+      state.preloadImages.push(image);
+    }
+  }
+  function handleReaderScroll() {
+    if (state.vertical && state.current) {
+      const container = $('reader-pages');
+      const center = container.getBoundingClientRect().top + container.clientHeight / 2;
+      let closestIndex = state.page;
+      let closestDistance = Infinity;
+      container.querySelectorAll('.reader-page').forEach((page) => {
+        const bounds = page.getBoundingClientRect();
+        const distance = Math.abs(bounds.top + bounds.height / 2 - center);
+        if (distance < closestDistance) {
+          closestDistance = distance;
+          closestIndex = Number(page.dataset.index);
+        }
+      });
+      if (closestIndex !== state.page) {
+        state.page = closestIndex;
+        preloadUpcomingPages(state.page);
+      }
+    }
     updateNextEpisodeVisibility();
   }
   function updateNextEpisodeVisibility() {
@@ -331,6 +394,7 @@
     $('reader').classList.add('hidden');
     document.body.style.overflow = '';
     state.current = null;
+    state.preloadImages = [];
   }
   function changePage(delta) {
     if (!state.current || state.vertical) return;
@@ -391,7 +455,7 @@
   $('series-dialog').addEventListener('click', (event) => { if (event.target === $('series-dialog')) closeSeriesDialog(); });
   $('previous-page').addEventListener('click', () => changePage(-1));
   $('next-page').addEventListener('click', () => changePage(1));
-  $('reader-pages').addEventListener('scroll', updateNextEpisodeVisibility, { passive: true });
+  $('reader-pages').addEventListener('scroll', handleReaderScroll, { passive: true });
   $('next-episode').addEventListener('click', () => {
     const nextId = state.current?.nextComicId;
     if (nextId) openComic(nextId);

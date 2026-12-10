@@ -184,6 +184,30 @@
 .admin-series-actions .delete-series {
   color: var(--danger);
 }
+.admin-library-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.ptbr-option,
+.page-ptbr {
+  align-items: center;
+  flex-direction: row !important;
+  gap: 8px !important;
+}
+.ptbr-option input,
+.page-ptbr input {
+  width: auto;
+  accent-color: var(--accent);
+}
+.page-ptbr {
+  color: var(--muted) !important;
+  font-size: 11px !important;
+  font-weight: 500 !important;
+}
+.page-ptbr input {
+  margin: 0;
+}
 .admin-library-group {
   margin-bottom: 24px;
 }
@@ -325,6 +349,10 @@
   .admin-library-heading button {
     width: 100%;
     white-space: normal;
+  }
+  .admin-library-actions {
+    width: 100%;
+    flex-direction: column;
   }
   .series-dialog-panel {
     padding: 14px;

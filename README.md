@@ -31,11 +31,19 @@ O projeto não usa Supabase Storage nem altera o schema do banco. Crie previamen
 
 | Tabela | Colunas usadas |
 | --- | --- |
-| `qia_series` | `id`, `nome`, `categoria`, `sinopse`, `capa_url` |
+| `qia_series` | `id`, `nome`, `categoria`, `sinopse`, `capa_url`, `status` |
 | `qia_quadrinhos` | `id`, `titulo`, `serie`, `serie_id`, `ordem_episodio`, `categoria`, `sinopse`, `capa_url` |
 | `qia_paginas` | `id`, `quadrinho_id`, `numero`, `imagem_url`, `texto_original`, `texto_traduzido` |
 
-`serie_id` vincula cada episódio a `qia_series.id`; `serie` mantém uma cópia legível do nome para compatibilidade; `ordem_episodio` define a sequência. `categoria` pode guardar vários gêneros como texto separado por vírgulas. A tela de Séries do admin faz cadastro, edição e exclusão com desvinculação dos episódios, sem apagar quadrinhos.
+`serie_id` vincula cada episódio a `qia_series.id`; `serie` mantém uma cópia legível do nome para compatibilidade; `ordem_episodio` define a sequência. `categoria` pode guardar vários gêneros como texto separado por vírgulas. `qia_series.status` armazena `Em andamento` ou `Completo`. A tela de Séries do admin faz cadastro, edição e exclusão com desvinculação dos episódios, sem apagar quadrinhos.
+
+Se `qia_series` já existir sem a coluna de status, adicione-a antes de publicar a atualização:
+
+```sql
+ALTER TABLE public.qia_series
+ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'Em andamento'
+CHECK (status IN ('Em andamento', 'Completo'));
+```
 
 Se as colunas existentes tiverem outros nomes, ajuste somente o objeto `columns` de `config.js`. A tabela de quadrinhos precisa fornecer `id`; a tabela de páginas precisa conter a chave estrangeira configurada em `page.comicId`. A aplicação lê os registros com `select('*')` para não depender de colunas opcionais adicionais. `created_at` é opcional.
 
@@ -48,11 +56,12 @@ As imagens importadas por link são salvas como URLs originais e servidas ao nav
 - Vitrine responsiva com busca por título e filtro por categoria.
 - Leitor fullscreen com navegação por setas, zoom, página única/rolagem, legendas pt-BR e exportação PDF.
 - Painel com autenticação Supabase, importação de página via URL, revisão/ordenação/remoção de imagens, adição manual de URLs, campos do quadrinho, tradução MyMemory, PDF local e publicação.
-- Gestão de séries com cadastro, edição, desvinculação, numeração e renomeação de episódios; seleção de série e próximo número ao publicar quadrinhos.
-- Importador de séries com seleção de capítulos, edição individual ou publicação em lote; cada episódio é ligado por `serie_id`, mantém o nome em `serie` e recebe `ordem_episodio`.
+- Gestão de séries com status, cadastro/edição, sincronização do nome nos episódios e atalho para adicionar o próximo episódio.
+- Importador de séries com seleção de capítulos, rascunhos individuais e publicação em lote; cada episódio é ligado por `serie_id`, mantém o nome em `serie` e recebe `ordem_episodio`.
 - Vitrine lista as séries cadastradas e agrupa séries legadas, permite buscar por título/série e filtrar qualquer gênero/categoria. Os episódios são ordenados por `ordem_episodio`; o leitor oferece o próximo episódio ao terminar.
 - Extração de imagens de maior resolução: links para páginas individuais são extraídos em grupos de no máximo três requisições simultâneas e a imagem principal é selecionada por metadados, conteúdo principal e dimensões informadas.
-- Detecção/tradução de balões com escolha explícita entre Gemini 3.5 Flash Lite e Tesseract.js com tradução MyMemory; o OCR pré-processa as imagens, filtra ruído e limita as caixas, e os resultados JSON ficam na coluna `texto_traduzido`.
+- Detecção/tradução de balões com Gemini e OCR Tesseract.js/MyMemory como fallback por página; páginas/capítulos marcados como pt-BR pulam a tradução.
+- Imagens do leitor com pré-carregamento das próximas duas páginas, retry de falhas e cache de borda de 24 horas no proxy.
 - Gerenciamento da biblioteca com leitura, PDF e exclusão.
 
 O texto e as traduções detectadas são editáveis. O OCR gratuito usa Tesseract.js carregado por CDN e MyMemory para tradução; ambos dependem de serviços externos e estão sujeitos a limites e disponibilidade.
