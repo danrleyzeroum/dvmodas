@@ -240,7 +240,7 @@ function parsePage(html, baseUrl) {
     } catch { /* Ignore malformed page URLs. */ }
   };
   const imageExtension = (source) => /\.(?:avif|bmp|gif|jpe?g|png|svg|webp)(?:$|[?#])/i.test(source);
-  const isThumbnail = (source) => /(?:\/(?:th|thumb|thumbnail|small)(?:\/|[-_.])|(?:^|[_-])thumb(?:[_-.]|$)|(?:^|[_-])small(?:[_-.]|$))/i.test(source);
+  const isThumbnail = (source) => /(?:\/(?:th|thumb|thumbnail|small)(?:\/|[-_.])|(?:^|[_-])thumb(?:[-_.]|$)|(?:^|[_-])small(?:[-_.]|$))/i.test(source);
   const largestSrcset = (value) => {
     const candidates = value.split(',').map((item, index) => {
       const [source, descriptor] = item.trim().split(/\s+/);
@@ -320,7 +320,7 @@ export async function scrapeIndividualPage(input) {
     try {
       const absolute = new URL(source.trim(), url.href);
       if (!['http:', 'https:'].includes(absolute.protocol)) return;
-      const thumbnail = /(?:\/(?:th|thumb|thumbnail|small)(?:\/|[-_.])|(?:^|[_-])thumb(?:[_-.]|$)|(?:^|[_-])small(?:[_-.]|$))/i.test(absolute.pathname);
+      const thumbnail = /(?:\/(?:th|thumb|thumbnail|small)(?:\/|[-_.])|(?:^|[_-])thumb(?:[-_.]|$)|(?:^|[_-])small(?:[-_.]|$))/i.test(absolute.pathname);
       const adjustedPriority = priority + (thumbnail ? -2 : 0);
       const existing = candidates.find((candidate) => candidate.url === absolute.href);
       if (existing) {
