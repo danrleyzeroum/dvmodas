@@ -189,113 +189,192 @@
     }));
   }
   async function translate(text) {
-    const endpoint = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=en|pt-BR`;
-    const response = await fetch(endpoint);
-    if (!response.ok) throw new Error(`MyMemory respondeu ${response.status}`);
-    const data = await response.json();
-    const result = data.responseData?.translatedText;
-    if (!result) throw new Error('A resposta de tradução veio vazia.');
-    return result;
+    const chunks = [];
+    for (const paragraph of String(text).split(/\r?\n/)) {
+      let chunk = '';
+      for (const word of paragraph.split(/\s+/).filter(Boolean)) {
+        if (word.length > 450) {
+          if (chunk) chunks.push(chunk);
+          chunk = '';
+          for (let offset = 0; offset < word.length; offset += 450) chunks.push(word.slice(offset, offset + 450));
+        } else if (chunk && chunk.length + word.length + 1 > 450) {
+          chunks.push(chunk);
+          chunk = word;
+        } else {
+          chunk = chunk ? `${chunk} ${word}` : word;
+        }
+      }
+      if (chunk) chunks.push(chunk);
+    }
+    if (!chunks.length) throw new Error('Não há texto para traduzir.');
+
+    const translatedChunks = [];
+    for (const chunk of chunks) {
+      const endpoint = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(chunk)}&langpair=en|pt-BR`;
+      const response = await fetch(endpoint);
+      if (!response.ok) throw new Error(`MyMemory respondeu ${response.status}`);
+      const data = await response.json();
+      const responseText = JSON.stringify(data);
+      if (/QUERY LENGTH LIMIT EXCEEDED|MYMEMORY WARNING/i.test(responseText)) {
+        throw new Error('MyMemory retornou um aviso em vez da tradução. Tente novamente com um trecho menor.');
+      }
+      const result = data.responseData?.translatedText;
+      if (!result) throw new Error('A resposta de tradução veio vazia.');
+      translatedChunks.push(result);
+    }
+    return translatedChunks.join(' ');
   }
-  function groupOcrWords(words, imageWidth, imageHeight) {
+  function groupOcrWords(words, imageWidth, imageHeight, scaleFactor) {
     const recognizedWords = (words || []).map((word) => {
       const box = word.bbox || {};
       return {
         text: String(word.text || '').trim(),
-        x0: Number(box.x0), y0: Number(box.y0), x1: Number(box.x1), y1: Number(box.y1),
-        confidence: Number(word.confidence)
+        x0: Number(box.x0) / scaleFactor, y0: Number(box.y0) / scaleFactor,
+        x1: Number(box.x1) / scaleFactor, y1: Number(box.y1) / scaleFactor,
+        confidence: Number(word.confidence),
+        width: (Number(box.x1) - Number(box.x0)) / scaleFactor,
+        height: (Number(box.y1) - Number(box.y0)) / scaleFactor
       };
-    }).filter((word) => word.text && /[A-Za-z]/.test(word.text) &&
-      [word.x0, word.y0, word.x1, word.y1].every(Number.isFinite) &&
-      (!Number.isFinite(word.confidence) || word.confidence >= 20))
-      .sort((a, b) => ((a.y0 + a.y1) / 2) - ((b.y0 + b.y1) / 2) || a.x0 - b.x0);
+    }).filter((word) => word.text && /[a-zA-Z]{2,}/.test(word.text) &&
+      [word.x0, word.y0, word.x1, word.y1, word.width, word.height].every(Number.isFinite) &&
+      Number.isFinite(word.confidence) && word.confidence >= 60 &&
+      word.width > 0 && word.height >= Math.max(2, imageHeight * 0.002) &&
+      word.width <= imageWidth * 0.35 && word.height <= imageHeight * 0.08);
 
-    const lines = [];
-    for (const word of recognizedWords) {
-      const wordHeight = Math.max(1, word.y1 - word.y0);
-      const centerY = (word.y0 + word.y1) / 2;
-      let line = lines.find((candidate) => {
-        const candidateHeight = Math.max(1, candidate.y1 - candidate.y0);
-        const candidateCenterY = (candidate.y0 + candidate.y1) / 2;
-        const overlap = Math.max(0, Math.min(word.y1, candidate.y1) - Math.max(word.y0, candidate.y0));
-        const horizontalGap = Math.max(0, word.x0 - candidate.x1, candidate.x0 - word.x1);
-        return overlap / Math.min(wordHeight, candidateHeight) >= 0.35 ||
-          (Math.abs(centerY - candidateCenterY) <= Math.max(wordHeight, candidateHeight) * 0.35 &&
-            horizontalGap <= Math.max(wordHeight, candidateHeight) * 4);
-      });
-      if (!line) {
-        line = { x0: word.x0, y0: word.y0, x1: word.x1, y1: word.y1, words: [] };
-        lines.push(line);
+    const maxBoxWidth = imageWidth * 0.4;
+    const maxBoxHeight = imageHeight * 0.3;
+    const horizontalTolerance = imageWidth * 0.02;
+    const verticalTolerance = imageHeight * 0.025;
+    const parents = recognizedWords.map((_word, index) => index);
+    const bounds = recognizedWords.map((word) => ({ x0: word.x0, y0: word.y0, x1: word.x1, y1: word.y1 }));
+    const findRoot = (index) => {
+      while (parents[index] !== index) {
+        parents[index] = parents[parents[index]];
+        index = parents[index];
       }
-      line.x0 = Math.min(line.x0, word.x0);
-      line.y0 = Math.min(line.y0, word.y0);
-      line.x1 = Math.max(line.x1, word.x1);
-      line.y1 = Math.max(line.y1, word.y1);
-      line.words.push(word);
+      return index;
+    };
+    for (let first = 0; first < recognizedWords.length; first++) {
+      for (let second = first + 1; second < recognizedWords.length; second++) {
+        const a = recognizedWords[first];
+        const b = recognizedWords[second];
+        const horizontalGap = Math.max(0, a.x0 - b.x1, b.x0 - a.x1);
+        const verticalGap = Math.max(0, a.y0 - b.y1, b.y0 - a.y1);
+        if (horizontalGap > horizontalTolerance || verticalGap > verticalTolerance) continue;
+
+        const rootA = findRoot(first);
+        const rootB = findRoot(second);
+        if (rootA === rootB) continue;
+        const merged = {
+          x0: Math.min(bounds[rootA].x0, bounds[rootB].x0),
+          y0: Math.min(bounds[rootA].y0, bounds[rootB].y0),
+          x1: Math.max(bounds[rootA].x1, bounds[rootB].x1),
+          y1: Math.max(bounds[rootA].y1, bounds[rootB].y1)
+        };
+        if (merged.x1 - merged.x0 > maxBoxWidth || merged.y1 - merged.y0 > maxBoxHeight) continue;
+        parents[rootB] = rootA;
+        bounds[rootA] = merged;
+      }
     }
 
-    const blocks = [];
-    for (const line of lines.sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0)) {
-      line.words.sort((a, b) => a.x0 - b.x0);
-      line.text = line.words.map((word) => word.text).join(' ');
-      const previous = blocks[blocks.length - 1];
-      if (previous) {
-        const lineHeight = Math.max(1, line.y1 - line.y0);
-        const previousHeight = Math.max(1, previous.y1 - previous.y0);
-        const verticalGap = line.y0 - previous.y1;
-        const horizontalGap = Math.max(0, line.x0 - previous.x1, previous.x0 - line.x1);
-        const nearbyLines = verticalGap >= -Math.max(lineHeight, previousHeight) * 0.35 &&
-          verticalGap <= Math.max(lineHeight, previousHeight) * 2 &&
-          horizontalGap <= Math.max(lineHeight, previousHeight) * 2.5;
-        if (nearbyLines) {
-          previous.x0 = Math.min(previous.x0, line.x0);
-          previous.y0 = Math.min(previous.y0, line.y0);
-          previous.x1 = Math.max(previous.x1, line.x1);
-          previous.y1 = Math.max(previous.y1, line.y1);
-          previous.lines.push(line);
-          continue;
+    const components = new Map();
+    recognizedWords.forEach((word, index) => {
+      const root = findRoot(index);
+      if (!components.has(root)) components.set(root, { ...bounds[root], words: [] });
+      components.get(root).words.push(word);
+    });
+
+    return Array.from(components.values()).map((component) => {
+      const lines = [];
+      for (const word of component.words.sort((a, b) => (a.y0 + a.y1) - (b.y0 + b.y1) || a.x0 - b.x0)) {
+        const wordHeight = Math.max(1, word.height);
+        const centerY = (word.y0 + word.y1) / 2;
+        let line = lines.find((candidate) => {
+          const candidateHeight = Math.max(1, candidate.y1 - candidate.y0);
+          const candidateCenterY = (candidate.y0 + candidate.y1) / 2;
+          const overlap = Math.max(0, Math.min(word.y1, candidate.y1) - Math.max(word.y0, candidate.y0));
+          const horizontalGap = Math.max(0, word.x0 - candidate.x1, candidate.x0 - word.x1);
+          return horizontalGap <= horizontalTolerance &&
+            (overlap / Math.min(wordHeight, candidateHeight) >= 0.35 ||
+              Math.abs(centerY - candidateCenterY) <= Math.max(wordHeight, candidateHeight) * 0.35);
+        });
+        if (!line) {
+          line = { x0: word.x0, y0: word.y0, x1: word.x1, y1: word.y1, words: [] };
+          lines.push(line);
         }
+        line.x0 = Math.min(line.x0, word.x0);
+        line.y0 = Math.min(line.y0, word.y0);
+        line.x1 = Math.max(line.x1, word.x1);
+        line.y1 = Math.max(line.y1, word.y1);
+        line.words.push(word);
       }
-      blocks.push({ x0: line.x0, y0: line.y0, x1: line.x1, y1: line.y1, lines: [line] });
-    }
 
-    return blocks.map((block) => {
+      lines.sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0);
+      const box = component.words.reduce((result, word) => ({
+        x0: Math.min(result.x0, word.x0), y0: Math.min(result.y0, word.y0),
+        x1: Math.max(result.x1, word.x1), y1: Math.max(result.y1, word.y1)
+      }), { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity });
+      const boxWidth = box.x1 - box.x0;
+      const boxHeight = box.y1 - box.y0;
+      if (boxWidth > maxBoxWidth || boxHeight > maxBoxHeight) return null;
       const normalize = (coordinate, extent) => Math.max(0, Math.min(1000, Math.round(coordinate / extent * 1000)));
       return {
-        box_2d: [
-          normalize(block.y0, imageHeight),
-          normalize(block.x0, imageWidth),
-          normalize(block.y1, imageHeight),
-          normalize(block.x1, imageWidth)
-        ],
-        text: block.lines.map((line) => line.text).join('\n')
+        box_2d: [normalize(box.y0, imageHeight), normalize(box.x0, imageWidth),
+          normalize(box.y1, imageHeight), normalize(box.x1, imageWidth)],
+        text: lines.map((line) => line.words.sort((a, b) => a.x0 - b.x0).map((word) => word.text).join(' ')).join('\n')
       };
-    }).filter((block) => block.text && block.box_2d[2] > block.box_2d[0] && block.box_2d[3] > block.box_2d[1]);
+    }).filter((block) => block && block.text && block.box_2d[2] > block.box_2d[0] && block.box_2d[3] > block.box_2d[1])
+      .sort((a, b) => a.box_2d[0] - b.box_2d[0] || a.box_2d[1] - b.box_2d[1]);
   }
   async function translateBalloonsWithOcr(page, pageNumber, pageCount) {
-    if (!window.Tesseract?.recognize) throw new Error('Tesseract.js não carregou. Verifique sua conexão e tente novamente.');
+    if (!window.Tesseract?.createWorker) throw new Error('Tesseract.js não carregou. Verifique sua conexão e tente novamente.');
     const imageResponse = await fetch(imageProxyUrl(page.src, page.referer));
     if (!imageResponse.ok) throw new Error(`Não foi possível carregar a imagem (${imageResponse.status}).`);
     const imageBlob = await imageResponse.blob();
     const bitmap = await createImageBitmap(imageBlob);
     try {
-      const recognition = await window.Tesseract.recognize(imageBlob, 'eng', {
+      const scaleFactor = bitmap.width < 1600 ? 2 : 1;
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(bitmap.width * scaleFactor);
+      canvas.height = Math.round(bitmap.height * scaleFactor);
+      const context = canvas.getContext('2d', { willReadFrequently: true });
+      if (!context) throw new Error('Não foi possível preparar a imagem para o OCR.');
+      context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      const imageData = context.getImageData(0, 0, canvas.width, canvas.height);
+      for (let offset = 0; offset < imageData.data.length; offset += 4) {
+        const gray = imageData.data[offset] * 0.299 + imageData.data[offset + 1] * 0.587 + imageData.data[offset + 2] * 0.114;
+        const normalized = Math.max(0, Math.min(1, (gray - 105) / 105));
+        const smooth = normalized * normalized * (3 - 2 * normalized);
+        const value = Math.round(smooth * 255);
+        imageData.data[offset] = value;
+        imageData.data[offset + 1] = value;
+        imageData.data[offset + 2] = value;
+      }
+      context.putImageData(imageData, 0, 0);
+
+      const worker = await window.Tesseract.createWorker('eng', 1, {
         logger: (progress) => {
           if (progress.status === 'recognizing text') {
             status('publish-status', `OCR gratuito: analisando página ${pageNumber} de ${pageCount} (${Math.round((progress.progress || 0) * 100)}%)…`);
           }
         }
       });
-      const blocks = groupOcrWords(recognition.data?.words, bitmap.width, bitmap.height);
-      const balloons = [];
-      for (const block of blocks) {
-        balloons.push({
-          box_2d: block.box_2d,
-          original: block.text,
-          translated: await translate(block.text)
-        });
+      try {
+        await worker.setParameters({ tessedit_pageseg_mode: '11' });
+        const recognition = await worker.recognize(canvas);
+        const blocks = groupOcrWords(recognition.data?.words, bitmap.width, bitmap.height, scaleFactor);
+        const balloons = [];
+        for (const block of blocks) {
+          balloons.push({
+            box_2d: block.box_2d,
+            original: block.text,
+            translated: await translate(block.text)
+          });
+        }
+        return balloons;
+      } finally {
+        await worker.terminate();
       }
-      return balloons;
     } finally {
       bitmap.close();
     }

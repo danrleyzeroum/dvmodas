@@ -78,12 +78,13 @@ export async function onRequestPost({ request }) {
     if (imageBytes.length > MAX_IMAGE_BYTES) throw new ProxyError('A imagem excede o limite de 10 MB para análise.', 413);
 
     const prompt = [
-      'Analise a página deste quadrinho. Identifique todos os balões de fala e caixas de texto visíveis.',
-      'Leia cada texto original em inglês e traduza para português brasileiro natural, preservando o sentido, o tom e a ordem de leitura.',
+      'Analise a página inteira deste quadrinho e detecte ABSOLUTAMENTE TODOS os balões de fala, balões de pensamento e caixas de narração, sem pular nenhum, inclusive os pequenos ou parcialmente preenchidos.',
+      'Leia fielmente cada texto original em inglês e traduza para pt-BR natural, coloquial e adequado ao tom de quadrinhos.',
       'Retorne ESTRITAMENTE um array JSON, sem markdown ou texto adicional.',
       'Cada objeto deve ter exatamente os campos "box_2d", "original" e "translated".',
-      '"box_2d" é [ymin, xmin, ymax, xmax] em coordenadas normalizadas de 0 a 1000, medidas em relação à imagem inteira.',
-      'Inclua a área do balão/caixa para que a tradução possa ser sobreposta no mesmo local.',
+      '"box_2d" deve ser [ymin, xmin, ymax, xmax] em coordenadas normalizadas de 0 a 1000, relativas à imagem inteira.',
+      'Ajuste cada caixa bem rente ao texto dentro do respectivo balão/caixa de narração; não inclua área desnecessária nem invada o desenho ou painéis vizinhos.',
+      'Preserve a ordem natural de leitura: de cima para baixo e, quando estiverem na mesma altura, da esquerda para a direita.',
       'Não invente texto. Se não houver balões nem caixas de texto, retorne [].'
     ].join(' ');
     const geminiResponse = await fetch(GEMINI_URL, {
