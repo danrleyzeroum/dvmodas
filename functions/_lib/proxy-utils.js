@@ -209,6 +209,16 @@ function attribute(tag, name) {
   return match ? decodeHtml(match[1] ?? match[2] ?? match[3] ?? '') : '';
 }
 
+function largestSrcset(value) {
+  const candidates = value.split(',').map((item, index) => {
+    const [source, descriptor] = item.trim().split(/\s+/);
+    const numericDescriptor = descriptor ? Number.parseFloat(descriptor) : NaN;
+    return source ? { source, size: Number.isFinite(numericDescriptor) ? numericDescriptor : -1, index } : null;
+  }).filter(Boolean);
+  candidates.sort((a, b) => a.size - b.size || a.index - b.index);
+  return candidates[candidates.length - 1]?.source || '';
+}
+
 function parsePage(html, baseUrl) {
   const titleTag = html.match(/<title\b[^>]*>([\s\S]*?)<\/title\s*>/i);
   const metaTags = html.match(/<meta\b[^>]*>/gi) || [];
@@ -241,15 +251,6 @@ function parsePage(html, baseUrl) {
   };
   const imageExtension = (source) => /\.(?:avif|bmp|gif|jpe?g|png|svg|webp)(?:$|[?#])/i.test(source);
   const isThumbnail = (source) => /(?:\/(?:th|thumb|thumbnail|small)(?:\/|[-_.])|(?:^|[_-])thumb(?:[-_.]|$)|(?:^|[_-])small(?:[-_.]|$))/i.test(source);
-  const largestSrcset = (value) => {
-    const candidates = value.split(',').map((item, index) => {
-      const [source, descriptor] = item.trim().split(/\s+/);
-      const numericDescriptor = descriptor ? Number.parseFloat(descriptor) : NaN;
-      return source ? { source, size: Number.isFinite(numericDescriptor) ? numericDescriptor : -1, index } : null;
-    }).filter(Boolean);
-    candidates.sort((a, b) => a.size - b.size || a.index - b.index);
-    return candidates[candidates.length - 1]?.source || '';
-  };
 
   const tokens = html.match(/<\/?a\b[^>]*>|<(?:img|source)\b[^>]*>/gi) || [];
   const anchorStack = [];
