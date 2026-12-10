@@ -11,6 +11,7 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
   <script src="config.js"></script>
   <script src="balloons.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
   <script defer src="admin.js"></script>
 </head>
 <body class="admin-body">
@@ -43,7 +44,7 @@
           <label>Categoria<input id="comic-category" type="text" placeholder="Fantasia, aventura…"></label>
           <label class="full-span">Sinopse<textarea id="comic-synopsis" rows="3"></textarea></label>
           <label class="full-span">Capa (URL opcional)<input id="comic-cover" type="url" placeholder="Por padrão, usa a primeira página"></label>
-          <label class="full-span">Chave da API do Gemini<input id="gemini-key" type="password" autocomplete="off" placeholder="AIza…"><small class="field-help">Fica salva apenas neste navegador. Não compartilhe o acesso ao computador.</small></label>
+          <label class="full-span">Chave da API do Gemini (opcional)<input id="gemini-key" type="password" autocomplete="off" placeholder="AIza… ou AQ.…"><small class="field-help">Se ficar vazia ou o Gemini falhar, será usado OCR gratuito com Tesseract e MyMemory. A chave fica salva apenas neste navegador.</small></label>
         </div>
         <label class="manual-urls">Adicionar URLs de imagens (uma por linha)<textarea id="manual-image-urls" rows="3" placeholder="https://.../pagina-1.jpg"></textarea></label>
         <button id="add-urls" class="secondary-button">Adicionar URLs</button>

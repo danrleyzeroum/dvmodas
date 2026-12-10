@@ -197,6 +197,122 @@
     if (!result) throw new Error('A resposta de tradução veio vazia.');
     return result;
   }
+  function groupOcrWords(words, imageWidth, imageHeight) {
+    const recognizedWords = (words || []).map((word) => {
+      const box = word.bbox || {};
+      return {
+        text: String(word.text || '').trim(),
+        x0: Number(box.x0), y0: Number(box.y0), x1: Number(box.x1), y1: Number(box.y1),
+        confidence: Number(word.confidence)
+      };
+    }).filter((word) => word.text && /[A-Za-z]/.test(word.text) &&
+      [word.x0, word.y0, word.x1, word.y1].every(Number.isFinite) &&
+      (!Number.isFinite(word.confidence) || word.confidence >= 20))
+      .sort((a, b) => ((a.y0 + a.y1) / 2) - ((b.y0 + b.y1) / 2) || a.x0 - b.x0);
+
+    const lines = [];
+    for (const word of recognizedWords) {
+      const wordHeight = Math.max(1, word.y1 - word.y0);
+      const centerY = (word.y0 + word.y1) / 2;
+      let line = lines.find((candidate) => {
+        const candidateHeight = Math.max(1, candidate.y1 - candidate.y0);
+        const candidateCenterY = (candidate.y0 + candidate.y1) / 2;
+        const overlap = Math.max(0, Math.min(word.y1, candidate.y1) - Math.max(word.y0, candidate.y0));
+        const horizontalGap = Math.max(0, word.x0 - candidate.x1, candidate.x0 - word.x1);
+        return overlap / Math.min(wordHeight, candidateHeight) >= 0.35 ||
+          (Math.abs(centerY - candidateCenterY) <= Math.max(wordHeight, candidateHeight) * 0.35 &&
+            horizontalGap <= Math.max(wordHeight, candidateHeight) * 4);
+      });
+      if (!line) {
+        line = { x0: word.x0, y0: word.y0, x1: word.x1, y1: word.y1, words: [] };
+        lines.push(line);
+      }
+      line.x0 = Math.min(line.x0, word.x0);
+      line.y0 = Math.min(line.y0, word.y0);
+      line.x1 = Math.max(line.x1, word.x1);
+      line.y1 = Math.max(line.y1, word.y1);
+      line.words.push(word);
+    }
+
+    const blocks = [];
+    for (const line of lines.sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0)) {
+      line.words.sort((a, b) => a.x0 - b.x0);
+      line.text = line.words.map((word) => word.text).join(' ');
+      const previous = blocks[blocks.length - 1];
+      if (previous) {
+        const lineHeight = Math.max(1, line.y1 - line.y0);
+        const previousHeight = Math.max(1, previous.y1 - previous.y0);
+        const verticalGap = line.y0 - previous.y1;
+        const horizontalGap = Math.max(0, line.x0 - previous.x1, previous.x0 - line.x1);
+        const nearbyLines = verticalGap >= -Math.max(lineHeight, previousHeight) * 0.35 &&
+          verticalGap <= Math.max(lineHeight, previousHeight) * 2 &&
+          horizontalGap <= Math.max(lineHeight, previousHeight) * 2.5;
+        if (nearbyLines) {
+          previous.x0 = Math.min(previous.x0, line.x0);
+          previous.y0 = Math.min(previous.y0, line.y0);
+          previous.x1 = Math.max(previous.x1, line.x1);
+          previous.y1 = Math.max(previous.y1, line.y1);
+          previous.lines.push(line);
+          continue;
+        }
+      }
+      blocks.push({ x0: line.x0, y0: line.y0, x1: line.x1, y1: line.y1, lines: [line] });
+    }
+
+    return blocks.map((block) => {
+      const normalize = (coordinate, extent) => Math.max(0, Math.min(1000, Math.round(coordinate / extent * 1000)));
+      return {
+        box_2d: [
+          normalize(block.y0, imageHeight),
+          normalize(block.x0, imageWidth),
+          normalize(block.y1, imageHeight),
+          normalize(block.x1, imageWidth)
+        ],
+        text: block.lines.map((line) => line.text).join('\n')
+      };
+    }).filter((block) => block.text && block.box_2d[2] > block.box_2d[0] && block.box_2d[3] > block.box_2d[1]);
+  }
+  async function translateBalloonsWithOcr(page, pageNumber, pageCount) {
+    if (!window.Tesseract?.recognize) throw new Error('Tesseract.js não carregou. Verifique sua conexão e tente novamente.');
+    const imageResponse = await fetch(imageProxyUrl(page.src, page.referer));
+    if (!imageResponse.ok) throw new Error(`Não foi possível carregar a imagem (${imageResponse.status}).`);
+    const imageBlob = await imageResponse.blob();
+    const bitmap = await createImageBitmap(imageBlob);
+    try {
+      const recognition = await window.Tesseract.recognize(imageBlob, 'eng', {
+        logger: (progress) => {
+          if (progress.status === 'recognizing text') {
+            status('publish-status', `OCR gratuito: analisando página ${pageNumber} de ${pageCount} (${Math.round((progress.progress || 0) * 100)}%)…`);
+          }
+        }
+      });
+      const blocks = groupOcrWords(recognition.data?.words, bitmap.width, bitmap.height);
+      const balloons = [];
+      for (const block of blocks) {
+        balloons.push({
+          box_2d: block.box_2d,
+          original: block.text,
+          translated: await translate(block.text)
+        });
+      }
+      return balloons;
+    } finally {
+      bitmap.close();
+    }
+  }
+  async function translateBalloonsWithGemini(page, apiKey) {
+    const response = await fetch('/api/translate-page', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ imageUrl: page.src, apiKey })
+    });
+    let result;
+    try { result = await response.json(); }
+    catch { throw new Error(`Resposta inválida do Gemini (HTTP ${response.status}).`); }
+    if (!response.ok) throw new Error(result.error || `Gemini respondeu HTTP ${response.status}.`);
+    if (!Array.isArray(result.balloons)) throw new Error('Resposta da IA sem lista de balões.');
+    return result.balloons;
+  }
   $('translate-all').addEventListener('click', async () => {
     const candidates = state.pages.map((page, index) => ({ page, index })).filter(({ page }) => page.en.trim() && !page.pt.trim());
     if (!candidates.length) { status('publish-status', 'Preencha o texto original nas páginas que deseja traduzir.'); return; }
@@ -221,36 +337,50 @@
   });
   $('translate-balloons').addEventListener('click', async () => {
     const apiKey = $('gemini-key').value.trim();
-    if (!apiKey) { status('publish-status', 'Cole a chave da API do Gemini antes de traduzir.', true); return; }
     if (!state.pages.length) { status('publish-status', 'Adicione ao menos uma página antes de traduzir.', true); return; }
     $('translate-balloons').disabled = true;
     const failures = [];
+    let geminiPages = 0;
+    let ocrPages = 0;
     try {
       for (let index = 0; index < state.pages.length; index++) {
         const page = state.pages[index];
-        status('publish-status', `Detectando e traduzindo balões da página ${index + 1} de ${state.pages.length}…`);
+        let balloons;
+        let engine;
+        let geminiFailure = '';
         try {
-          const response = await fetch('/api/translate-page', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ imageUrl: page.src, apiKey })
-          });
-          const result = await response.json();
-          if (!response.ok) throw new Error(result.error || `Resposta ${response.status}`);
-          if (!Array.isArray(result.balloons)) throw new Error('Resposta da IA sem lista de balões.');
-          page.balloons = result.balloons;
+          if (apiKey) {
+            status('publish-status', `Traduzindo balões com Gemini — página ${index + 1} de ${state.pages.length}…`);
+            try {
+              balloons = await translateBalloonsWithGemini(page, apiKey);
+              engine = 'Gemini';
+            } catch (geminiError) {
+              geminiFailure = geminiError.message;
+              status('publish-status', `Gemini falhou na página ${index + 1} (${geminiError.message}); iniciando OCR gratuito…`);
+              balloons = await translateBalloonsWithOcr(page, index + 1, state.pages.length);
+              engine = 'OCR gratuito';
+            }
+          } else {
+            status('publish-status', `Sem chave Gemini: iniciando OCR gratuito na página ${index + 1} de ${state.pages.length}…`);
+            balloons = await translateBalloonsWithOcr(page, index + 1, state.pages.length);
+            engine = 'OCR gratuito';
+          }
+          page.balloons = balloons;
           page.balloonMode = true;
-          page.pt = JSON.stringify(result.balloons);
+          page.pt = JSON.stringify(balloons);
+          if (engine === 'Gemini') geminiPages++;
+          else ocrPages++;
         } catch (error) {
-          failures.push(`Página ${index + 1}: ${error.message}`);
+          const detail = geminiFailure ? `Gemini: ${geminiFailure}; OCR: ${error.message}` : error.message;
+          failures.push(`Página ${index + 1}: ${detail}`);
         }
       }
       renderPages();
-      if (failures.length) {
-        status('publish-status', `Algumas páginas falharam: ${failures.join(' | ')}`, true);
-      } else {
-        status('publish-status', 'Balões traduzidos. Revise e edite os textos antes de publicar.');
-      }
+      const engines = [geminiPages && `${geminiPages} com Gemini`, ocrPages && `${ocrPages} com OCR gratuito`].filter(Boolean).join(', ');
+      status('publish-status', `${engines ? `Concluído: ${engines}. ` : ''}${failures.length ? `Falhas: ${failures.join(' | ')}` : 'Revise e edite os textos antes de publicar.'}`, failures.length > 0);
+      if (ocrPages && apiKey) toast(`Gemini falhou — ${ocrPages} página(s) traduzida(s) com OCR gratuito.`);
+      else if (ocrPages) toast(`Traduzido com OCR gratuito em ${ocrPages} página(s).`);
+      else if (geminiPages) toast(`Traduzido com Gemini em ${geminiPages} página(s).`);
     } finally {
       $('translate-balloons').disabled = false;
     }

@@ -52,9 +52,6 @@ export async function onRequestPost({ request }) {
   const apiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
   if (!imageUrl || !apiKey) return jsonResponse({ error: 'Informe imageUrl e apiKey.' }, 400);
   if (imageUrl.length > 14 * 1024 * 1024) return jsonResponse({ error: 'A imagem excede o limite de envio.' }, 413);
-  if (apiKey.length > 256 || !/^AIza[0-9A-Za-z_-]+$/.test(apiKey)) {
-    return jsonResponse({ error: 'A chave da API Gemini parece inválida.' }, 400);
-  }
 
   try {
     let mimeType;
@@ -89,9 +86,12 @@ export async function onRequestPost({ request }) {
       'Inclua a área do balão/caixa para que a tradução possa ser sobreposta no mesmo local.',
       'Não invente texto. Se não houver balões nem caixas de texto, retorne [].'
     ].join(' ');
-    const geminiResponse = await fetch(`${GEMINI_URL}?key=${encodeURIComponent(apiKey)}`, {
+    const geminiResponse = await fetch(GEMINI_URL, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey
+      },
       body: JSON.stringify({
         contents: [{ parts: [{ text: prompt }, { inline_data: { mime_type: mimeType, data: bytesToBase64(imageBytes) } }] }],
         generationConfig: {
@@ -113,8 +113,12 @@ export async function onRequestPost({ request }) {
     });
 
     if (!geminiResponse.ok) {
-      await geminiResponse.body?.cancel();
-      return jsonResponse({ error: `Gemini respondeu HTTP ${geminiResponse.status}. Verifique a chave e a disponibilidade do modelo.` }, 502);
+      const errorText = await geminiResponse.text();
+      let errorDetails;
+      try { errorDetails = JSON.parse(errorText); }
+      catch { errorDetails = null; }
+      const message = errorDetails?.error?.message || errorText.trim() || `Gemini respondeu HTTP ${geminiResponse.status}.`;
+      return jsonResponse({ error: message, status: geminiResponse.status }, geminiResponse.status);
     }
     const result = await geminiResponse.json();
     const text = result.candidates?.[0]?.content?.parts?.map((part) => part.text || '').join('').trim();
