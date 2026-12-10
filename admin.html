@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101014">
+  <title>Admin — Quadrinhos IA</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="styles.css">
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <script src="config.js"></script>
+  <script defer src="admin.js"></script>
+</head>
+<body class="admin-body">
+  <header class="site-header">
+    <a class="brand" href="./"><span class="brand-mark">Q</span><span>Quadrinhos <b>IA</b></span></a>
+    <a class="admin-link" href="./">← Voltar à vitrine</a>
+  </header>
+  <main class="admin-main">
+    <section id="login-panel" class="login-panel">
+      <p class="eyebrow">ÁREA RESTRITA</p><h1>Acesso do administrador</h1>
+      <p>Entre com sua conta do Supabase para gerenciar a biblioteca.</p>
+      <form id="login-form" class="stack-form">
+        <label>E-mail<input id="login-email" type="email" autocomplete="username" required></label>
+        <label>Senha<input id="login-password" type="password" autocomplete="current-password" required></label>
+        <button class="primary-button" type="submit">Entrar</button>
+        <p id="login-status" class="message" aria-live="polite"></p>
+      </form>
+    </section>
+
+    <section id="dashboard" class="hidden">
+      <div class="dashboard-title"><div><p class="eyebrow">PAINEL DE CONTROLE</p><h1>Gerenciar biblioteca</h1></div><button id="sign-out" class="secondary-button">Sair</button></div>
+      <nav class="tabs" aria-label="Seções do painel"><button class="tab active" data-tab="import">Importar por link</button><button class="tab" data-tab="library">Gerenciar biblioteca</button></nav>
+
+      <section id="tab-import" class="admin-panel">
+        <h2>Novo quadrinho</h2>
+        <div class="import-row"><label class="grow">Link da página do quadrinho<input id="source-url" type="url" placeholder="https://exemplo.com/capitulo" inputmode="url"></label><button id="scan-page" class="secondary-button align-end">Varrer página</button></div>
+        <p id="scan-status" class="message" aria-live="polite"></p>
+        <div class="form-grid">
+          <label>Título<input id="comic-title" type="text" required></label>
+          <label>Categoria<input id="comic-category" type="text" placeholder="Fantasia, aventura…"></label>
+          <label class="full-span">Sinopse<textarea id="comic-synopsis" rows="3"></textarea></label>
+          <label class="full-span">Capa (URL opcional)<input id="comic-cover" type="url" placeholder="Por padrão, usa a primeira página"></label>
+        </div>
+        <div class="import-row upload-row"><label class="grow">Adicionar páginas do computador<input id="image-files" type="file" accept="image/*" multiple></label><button id="add-files" class="secondary-button align-end">Adicionar arquivos</button></div>
+        <label class="manual-urls">Adicionar URLs de imagens (uma por linha)<textarea id="manual-image-urls" rows="3" placeholder="https://.../pagina-1.jpg"></textarea></label>
+        <button id="add-urls" class="secondary-button">Adicionar URLs</button>
+        <div class="pages-heading"><h3>Páginas <span id="page-count" class="count-pill">0</span></h3><span>Arraste para reordenar não disponível; use os controles de ordem.</span></div>
+        <div id="import-pages" class="import-pages"></div>
+        <div class="form-actions"><button id="translate-all" class="secondary-button">Traduzir textos (EN → pt-BR)</button><button id="download-local" class="secondary-button">Baixar PDF localmente</button><button id="publish-comic" class="primary-button">Publicar no site</button></div>
+        <p id="publish-status" class="message" aria-live="polite"></p>
+      </section>
+
+      <section id="tab-library" class="admin-panel hidden">
+        <div class="section-heading"><h2>Quadrinhos publicados</h2><button id="refresh-library" class="secondary-button">Atualizar</button></div>
+        <div id="admin-library" class="admin-library"></div><p id="library-status" class="message"></p>
+      </section>
+    </section>
+  </main>
+  <div id="toast" class="toast" role="status"></div>
+</body>
+</html>

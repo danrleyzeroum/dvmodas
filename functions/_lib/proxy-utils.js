@@ -1,0 +1,268 @@
+const MAX_HTML_BYTES = 5 * 1024 * 1024;
+const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
+const MAX_REDIRECTS = 4;
+const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+const CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, OPTIONS',
+  'Access-Control-Allow-Headers': '*'
+};
+
+export class ProxyError extends Error {
+  constructor(message, status = 400) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export function jsonResponse(data, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      ...CORS_HEADERS,
+      'Cache-Control': 'no-store',
+      'Content-Type': 'application/json; charset=utf-8'
+    }
+  });
+}
+
+export function optionsResponse() {
+  return new Response(null, { status: 204, headers: CORS_HEADERS });
+}
+
+function isPublicIPv4(ip) {
+  const parts = ip.split('.').map(Number);
+  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return false;
+  const [a, b, c] = parts;
+  return !(a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) ||
+    (a === 100 && b >= 64 && b <= 127) || (a === 192 && b === 0) ||
+    (a === 198 && (b === 18 || b === 19 || b === 51)) ||
+    (a === 203 && b === 0 && c === 113) ||
+    a >= 224);
+}
+
+function ipv6ToBigInt(address) {
+  let value = address.toLowerCase();
+  if (value.includes('.')) {
+    const lastColon = value.lastIndexOf(':');
+    const ipv4 = value.slice(lastColon + 1);
+    if (!isPublicIPv4(ipv4) && !/^(?:\d{1,3}\.){3}\d{1,3}$/.test(ipv4)) return null;
+    const octets = ipv4.split('.').map(Number);
+    if (octets.length !== 4 || octets.some((part) => part < 0 || part > 255)) return null;
+    const high = ((octets[0] << 8) | octets[1]).toString(16);
+    const low = ((octets[2] << 8) | octets[3]).toString(16);
+    value = `${value.slice(0, lastColon)}:${high}:${low}`;
+  }
+
+  const halves = value.split('::');
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const fillCount = 8 - left.length - right.length;
+  if ((halves.length === 1 && fillCount !== 0) || (halves.length === 2 && fillCount < 1)) return null;
+  const groups = [...left, ...Array(fillCount).fill('0'), ...right];
+  if (groups.length !== 8 || groups.some((group) => !/^[0-9a-f]{1,4}$/.test(group))) return null;
+  return groups.reduce((result, group) => (result << 16n) | BigInt(`0x${group}`), 0n);
+}
+
+function isPublicIPv6(address) {
+  const value = ipv6ToBigInt(address);
+  if (value === null) return false;
+
+  const mappedIPv4Prefix = value >> 32n;
+  if (mappedIPv4Prefix === 0xffffn) {
+    const last = Number(value & 0xffffffffn);
+    return isPublicIPv4(`${last >>> 24}.${(last >>> 16) & 255}.${(last >>> 8) & 255}.${last & 255}`);
+  }
+
+  const firstGroup = Number((value >> 112n) & 0xffffn);
+  const secondGroup = Number((value >> 96n) & 0xffffn);
+  const inGlobalUnicast = (value >> 125n) === 1n;
+  if (!inGlobalUnicast || firstGroup === 0x2002) return false;
+  if (firstGroup === 0x2001 && [0, 2, 0x10, 0x20, 0xdb8].includes(secondGroup)) return false;
+  return true;
+}
+
+function validateTarget(input) {
+  let target;
+  try { target = new URL(input); }
+  catch { throw new ProxyError('URL inválida.'); }
+
+  if (!['http:', 'https:'].includes(target.protocol)) throw new ProxyError('Apenas URLs HTTP e HTTPS são aceitas.');
+  if (target.username || target.password) throw new ProxyError('URLs com credenciais embutidas não são permitidas.');
+  if ((target.port && target.port !== '80' && target.port !== '443') ||
+      (target.protocol === 'https:' && target.port === '80') ||
+      (target.protocol === 'http:' && target.port === '443')) {
+    throw new ProxyError('Porta de destino não permitida.');
+  }
+
+  const hostname = target.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (hostname === 'localhost' || hostname.endsWith('.localhost') || hostname.endsWith('.local')) {
+    throw new ProxyError('Destino local não permitido.');
+  }
+  if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(hostname) && !isPublicIPv4(hostname)) {
+    throw new ProxyError('Endereço de rede privada não permitido.');
+  }
+  if (hostname.includes(':') && !isPublicIPv6(hostname)) {
+    throw new ProxyError('Endereço IPv6 privado ou reservado não permitido.');
+  }
+  return target;
+}
+
+async function fetchRemote(input, accept) {
+  let target = validateTarget(input);
+
+  for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects++) {
+    let response;
+    try {
+      response = await fetch(target.href, {
+        headers: { Accept: accept, 'User-Agent': USER_AGENT },
+        redirect: 'manual'
+      });
+    } catch (error) {
+      throw new ProxyError(`Falha ao buscar o endereço remoto: ${error.message}`, 502);
+    }
+
+    if ([301, 302, 303, 307, 308].includes(response.status)) {
+      const location = response.headers.get('Location');
+      if (!location) throw new ProxyError('Redirecionamento sem destino.', 502);
+      if (redirects === MAX_REDIRECTS) {
+        await response.body?.cancel();
+        throw new ProxyError('Limite de redirecionamentos excedido.', 502);
+      }
+      try { target = validateTarget(new URL(location, target).href); }
+      catch (error) {
+        await response.body?.cancel();
+        if (error instanceof ProxyError) throw error;
+        throw new ProxyError('Destino de redirecionamento inválido.', 502);
+      }
+      await response.body?.cancel();
+      continue;
+    }
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new ProxyError(`O servidor de origem respondeu HTTP ${response.status}.`, 502);
+    }
+    return { response, url: target };
+  }
+  throw new ProxyError('Limite de redirecionamentos excedido.', 502);
+}
+
+async function readLimitedText(response, maximumBytes) {
+  const declaredLength = Number(response.headers.get('Content-Length') || 0);
+  if (declaredLength > maximumBytes) {
+    await response.body?.cancel();
+    throw new ProxyError('A página remota excede o limite permitido.', 413);
+  }
+
+  const reader = response.body?.getReader();
+  if (!reader) return '';
+  const chunks = [];
+  let length = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    length += value.byteLength;
+    if (length > maximumBytes) {
+      await reader.cancel();
+      throw new ProxyError('A página remota excede o limite permitido.', 413);
+    }
+    chunks.push(value);
+  }
+
+  const bytes = new Uint8Array(length);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+function decodeHtml(value) {
+  return value
+    .replace(/&amp;/gi, '&').replace(/&quot;/gi, '"').replace(/&#39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').replace(/&nbsp;/gi, ' ')
+    .replace(/&#x([0-9a-f]+);|&#(\d+);/gi, (_all, hex, decimal) => {
+      const codePoint = parseInt(hex || decimal, hex ? 16 : 10);
+      return codePoint > 0 && codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : '';
+    });
+}
+
+function attribute(tag, name) {
+  const match = tag.match(new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i'));
+  return match ? decodeHtml(match[1] ?? match[2] ?? match[3] ?? '') : '';
+}
+
+function parsePage(html, baseUrl) {
+  const titleTag = html.match(/<title\b[^>]*>([\s\S]*?)<\/title\s*>/i);
+  const metaTags = html.match(/<meta\b[^>]*>/gi) || [];
+  const openGraph = metaTags.find((tag) => attribute(tag, 'property').toLowerCase() === 'og:title');
+  const title = (openGraph && attribute(openGraph, 'content')) || titleTag?.[1] || '';
+  const normalizedTitle = title
+    .replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+  const images = [];
+  const addImage = (source) => {
+    if (!source || /^(?:data:|blob:|javascript:)/i.test(source)) return;
+    try {
+      const absolute = new URL(source.trim(), baseUrl);
+      if (!['http:', 'https:'].includes(absolute.protocol)) return;
+      if (!images.includes(absolute.href)) images.push(absolute.href);
+    } catch { /* Ignore malformed image URLs. */ }
+  };
+
+  for (const tag of html.match(/<(?:img|source)\b[^>]*>/gi) || []) {
+    for (const name of ['src', 'data-src', 'data-lazy-src', 'data-original', 'data-url', 'srcset', 'data-srcset']) {
+      const value = attribute(tag, name);
+      if (!value) continue;
+      if (name.includes('srcset')) value.split(',').forEach((item) => addImage(item.trim().split(/\s+/)[0]));
+      else addImage(value);
+    }
+  }
+  return { title: decodeHtml(normalizedTitle), images };
+}
+
+export async function scrapePage(input) {
+  const { response, url } = await fetchRemote(input, 'text/html,application/xhtml+xml');
+  const contentType = (response.headers.get('Content-Type') || '').toLowerCase();
+  if (contentType && !contentType.includes('text/html') && !contentType.includes('application/xhtml+xml')) {
+    await response.body?.cancel();
+    throw new ProxyError('O endereço não retornou uma página HTML.', 415);
+  }
+  const html = await readLimitedText(response, MAX_HTML_BYTES);
+  return parsePage(html, url.href);
+}
+
+export async function proxyImage(input) {
+  const { response } = await fetchRemote(input, 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8');
+  const contentType = response.headers.get('Content-Type') || 'application/octet-stream';
+  if (!contentType.toLowerCase().startsWith('image/')) {
+    await response.body?.cancel();
+    throw new ProxyError('O endereço não retornou um arquivo de imagem.', 415);
+  }
+
+  const declaredLength = Number(response.headers.get('Content-Length') || 0);
+  if (declaredLength > MAX_IMAGE_BYTES) {
+    await response.body?.cancel();
+    throw new ProxyError('A imagem remota excede o limite permitido.', 413);
+  }
+
+  let length = 0;
+  const limitedBody = response.body?.pipeThrough(new TransformStream({
+    transform(chunk, controller) {
+      length += chunk.byteLength;
+      if (length > MAX_IMAGE_BYTES) {
+        controller.error(new ProxyError('A imagem remota excede o limite permitido.', 413));
+        return;
+      }
+      controller.enqueue(chunk);
+    }
+  }));
+  const headers = new Headers(CORS_HEADERS);
+  headers.set('Content-Type', contentType);
+  headers.set('Cache-Control', 'public, max-age=3600');
+  headers.set('X-Content-Type-Options', 'nosniff');
+  return new Response(limitedBody, { status: 200, headers });
+}

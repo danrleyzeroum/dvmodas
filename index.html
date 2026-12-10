@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101014">
+  <title>Quadrinhos IA — Histórias para descobrir</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="styles.css">
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <script src="config.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <header class="site-header">
+    <a class="brand" href="./" aria-label="Quadrinhos IA, início"><span class="brand-mark">Q</span><span>Quadrinhos <b>IA</b></span></a>
+    <div class="header-tools">
+      <label class="search-box"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Buscar quadrinho..." aria-label="Buscar por título"></label>
+      <select id="category-filter" aria-label="Filtrar por categoria"><option value="">Todas as categorias</option></select>
+      <a class="admin-link" href="admin.html">Admin <span aria-hidden="true">↗</span></a>
+    </div>
+  </header>
+
+  <main class="main-content">
+    <section class="hero">
+      <div class="hero-copy">
+        <p class="eyebrow"><span class="live-dot"></span> SUA PRÓXIMA HISTÓRIA COMEÇA AQUI</p>
+        <h1>Um universo de<br><span>histórias ilustradas.</span></h1>
+        <p>Descubra quadrinhos, mergulhe em novas aventuras e leia no seu ritmo.</p>
+      </div>
+      <div class="hero-art" aria-hidden="true"><div class="hero-orbit"></div><div class="hero-card hero-card-back">HQ<br><b>∞</b></div><div class="hero-card hero-card-front"><span>LEIA<br>SEM<br>LIMITES</span><i>✦</i></div></div>
+    </section>
+
+    <section class="library-section">
+      <div class="section-heading"><div><p class="eyebrow">A BIBLIOTECA</p><h2>Explore os quadrinhos</h2></div><span id="comic-count" class="count-pill">Carregando…</span></div>
+      <div id="comic-grid" class="comic-grid" aria-live="polite"></div>
+      <p id="empty-state" class="empty-state hidden">Nenhum quadrinho encontrado. Tente outra busca ou volte mais tarde.</p>
+      <p id="load-error" class="message error hidden"></p>
+    </section>
+  </main>
+
+  <section id="reader" class="reader hidden" role="dialog" aria-modal="true" aria-labelledby="reader-title">
+    <header class="reader-header">
+      <button id="close-reader" class="icon-button" aria-label="Fechar leitor">✕</button>
+      <div class="reader-heading"><strong id="reader-title">Leitor</strong><span id="reader-position"></span></div>
+      <div class="reader-actions">
+        <button id="zoom-out" class="reader-button" aria-label="Diminuir zoom">−</button>
+        <button id="zoom-in" class="reader-button" aria-label="Aumentar zoom">+</button>
+        <button id="reader-mode" class="reader-button">Página única</button>
+        <button id="reader-translation" class="reader-button">Legenda: ligada</button>
+        <button id="reader-pdf" class="reader-button primary-button">Baixar PDF</button>
+      </div>
+    </header>
+    <div class="reader-stage">
+      <button id="previous-page" class="page-arrow" aria-label="Página anterior">‹</button>
+      <div id="reader-pages" class="reader-pages"></div>
+      <button id="next-page" class="page-arrow" aria-label="Próxima página">›</button>
+    </div>
+    <p class="reader-hint">Use ← → para navegar · clique na página ou use + / − para zoom</p>
+  </section>
+  <div id="toast" class="toast" role="status"></div>
+</body>
+</html>
