@@ -7,7 +7,8 @@ export async function onRequestGet(context) {
   if (!target) return jsonResponse({ error: 'Informe o parâmetro url.' }, 400);
 
   try {
-    return jsonResponse(await scrapePage(target));
+    const result = await scrapePage(target);
+    return jsonResponse(result);
   } catch (error) {
     const status = error instanceof ProxyError ? error.status : 502;
     return jsonResponse({ error: error.message || 'Falha ao buscar a página.' }, status);

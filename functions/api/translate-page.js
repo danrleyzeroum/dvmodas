@@ -1,0 +1,131 @@
+import { jsonResponse, optionsResponse, ProxyError, proxyImage } from '../_lib/proxy-utils.js';
+
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_REQUEST_BYTES = 15 * 1024 * 1024;
+const GEMINI_URL = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent';
+
+function bytesToBase64(bytes) {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
+  }
+  return btoa(binary);
+}
+
+function parseBalloons(responseText) {
+  let value;
+  try { value = JSON.parse(responseText); }
+  catch { throw new ProxyError('A IA retornou conteúdo fora do formato JSON esperado.', 502); }
+  if (!Array.isArray(value)) throw new ProxyError('A IA não retornou um array de balões.', 502);
+
+  return value.map((item, index) => {
+    if (!item || !Array.isArray(item.box_2d) || item.box_2d.length !== 4) {
+      throw new ProxyError(`Coordenadas inválidas no balão ${index + 1}.`, 502);
+    }
+    const box = item.box_2d.map(Number);
+    if (box.some((coordinate) => !Number.isFinite(coordinate))) {
+      throw new ProxyError(`Coordenadas inválidas no balão ${index + 1}.`, 502);
+    }
+    const [ymin, xmin, ymax, xmax] = box.map((coordinate) => Math.max(0, Math.min(1000, coordinate)));
+    if (ymax <= ymin || xmax <= xmin) throw new ProxyError(`A área do balão ${index + 1} é inválida.`, 502);
+    return {
+      box_2d: [ymin, xmin, ymax, xmax],
+      original: String(item.original || ''),
+      translated: String(item.translated || '')
+    };
+  });
+}
+
+export async function onRequestPost({ request }) {
+  const contentLength = Number(request.headers.get('Content-Length') || 0);
+  if (contentLength > MAX_REQUEST_BYTES) return jsonResponse({ error: 'A requisição excede o limite permitido.' }, 413);
+
+  let body;
+  try { body = await request.json(); }
+  catch { return jsonResponse({ error: 'Envie um corpo JSON válido.' }, 400); }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return jsonResponse({ error: 'O corpo deve ser um objeto JSON.' }, 400);
+  }
+
+  const imageUrl = typeof body.imageUrl === 'string' ? body.imageUrl.trim() : '';
+  const apiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
+  if (!imageUrl || !apiKey) return jsonResponse({ error: 'Informe imageUrl e apiKey.' }, 400);
+  if (imageUrl.length > 14 * 1024 * 1024) return jsonResponse({ error: 'A imagem excede o limite de envio.' }, 413);
+  if (apiKey.length > 256 || !/^AIza[0-9A-Za-z_-]+$/.test(apiKey)) {
+    return jsonResponse({ error: 'A chave da API Gemini parece inválida.' }, 400);
+  }
+
+  try {
+    let mimeType;
+    let imageBytes;
+    const dataUrlMatch = imageUrl.match(/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/]+={0,2})$/i);
+    if (dataUrlMatch) {
+      mimeType = dataUrlMatch[1].toLowerCase();
+      let binary;
+      try { binary = atob(dataUrlMatch[2]); }
+      catch { throw new ProxyError('A imagem em Base64 é inválida.', 400); }
+      if (binary.length > MAX_IMAGE_BYTES) throw new ProxyError('A imagem excede o limite de 10 MB para análise.', 413);
+      imageBytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+    } else {
+      if (imageUrl.startsWith('data:') || imageUrl.startsWith('blob:')) {
+        throw new ProxyError('URL de imagem local inválida.', 400);
+      }
+      const imageResponse = await proxyImage(imageUrl);
+      mimeType = (imageResponse.headers.get('Content-Type') || '').split(';')[0].toLowerCase();
+      if (!['image/jpeg', 'image/png', 'image/webp'].includes(mimeType)) {
+        throw new ProxyError('Formato de imagem não suportado para análise.', 415);
+      }
+      imageBytes = new Uint8Array(await imageResponse.arrayBuffer());
+    }
+    if (imageBytes.length > MAX_IMAGE_BYTES) throw new ProxyError('A imagem excede o limite de 10 MB para análise.', 413);
+
+    const prompt = [
+      'Analise a página deste quadrinho. Identifique todos os balões de fala e caixas de texto visíveis.',
+      'Leia cada texto original em inglês e traduza para português brasileiro natural, preservando o sentido, o tom e a ordem de leitura.',
+      'Retorne ESTRITAMENTE um array JSON, sem markdown ou texto adicional.',
+      'Cada objeto deve ter exatamente os campos "box_2d", "original" e "translated".',
+      '"box_2d" é [ymin, xmin, ymax, xmax] em coordenadas normalizadas de 0 a 1000, medidas em relação à imagem inteira.',
+      'Inclua a área do balão/caixa para que a tradução possa ser sobreposta no mesmo local.',
+      'Não invente texto. Se não houver balões nem caixas de texto, retorne [].'
+    ].join(' ');
+    const geminiResponse = await fetch(`${GEMINI_URL}?key=${encodeURIComponent(apiKey)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: prompt }, { inline_data: { mime_type: mimeType, data: bytesToBase64(imageBytes) } }] }],
+        generationConfig: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                box_2d: { type: 'ARRAY', items: { type: 'NUMBER' } },
+                original: { type: 'STRING' },
+                translated: { type: 'STRING' }
+              },
+              required: ['box_2d', 'original', 'translated']
+            }
+          }
+        }
+      })
+    });
+
+    if (!geminiResponse.ok) {
+      await geminiResponse.body?.cancel();
+      return jsonResponse({ error: `Gemini respondeu HTTP ${geminiResponse.status}. Verifique a chave e a disponibilidade do modelo.` }, 502);
+    }
+    const result = await geminiResponse.json();
+    const text = result.candidates?.[0]?.content?.parts?.map((part) => part.text || '').join('').trim();
+    if (!text) throw new ProxyError('Gemini não retornou conteúdo para esta imagem.', 502);
+    return jsonResponse({ balloons: parseBalloons(text) });
+  } catch (error) {
+    const status = error instanceof ProxyError ? error.status : 502;
+    return jsonResponse({ error: error.message || 'Falha ao traduzir os balões.' }, status);
+  }
+}
+
+export async function onRequestOptions() {
+  return optionsResponse();
+}

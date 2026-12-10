@@ -5,8 +5,8 @@ const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, OPTIONS',
-  'Access-Control-Allow-Headers': '*'
+  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type'
 };
 
 export class ProxyError extends Error {
@@ -111,14 +111,27 @@ function validateTarget(input) {
   return target;
 }
 
-async function fetchRemote(input, accept) {
+async function fetchRemote(input, accept, referer) {
   let target = validateTarget(input);
+  let validReferer = referer;
+  if (validReferer) {
+    try {
+      const parsedReferer = new URL(validReferer);
+      if (!['http:', 'https:'].includes(parsedReferer.protocol)) validReferer = undefined;
+      else validReferer = parsedReferer.href;
+    } catch { validReferer = undefined; }
+  }
 
   for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects++) {
     let response;
     try {
+      // Follow redirects manually so each destination is checked before fetching it.
       response = await fetch(target.href, {
-        headers: { Accept: accept, 'User-Agent': USER_AGENT },
+        headers: {
+          Accept: accept,
+          'User-Agent': USER_AGENT,
+          Referer: validReferer || `${target.origin}/`
+        },
         redirect: 'manual'
       });
     } catch (error) {
@@ -204,6 +217,7 @@ function parsePage(html, baseUrl) {
   const normalizedTitle = title
     .replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
   const images = [];
+  const pageUrls = [];
   const addImage = (source) => {
     if (!source || /^(?:data:|blob:|javascript:)/i.test(source)) return;
     try {
@@ -213,15 +227,67 @@ function parsePage(html, baseUrl) {
     } catch { /* Ignore malformed image URLs. */ }
   };
 
-  for (const tag of html.match(/<(?:img|source)\b[^>]*>/gi) || []) {
-    for (const name of ['src', 'data-src', 'data-lazy-src', 'data-original', 'data-url', 'srcset', 'data-srcset']) {
-      const value = attribute(tag, name);
-      if (!value) continue;
-      if (name.includes('srcset')) value.split(',').forEach((item) => addImage(item.trim().split(/\s+/)[0]));
-      else addImage(value);
+  const addPageUrl = (source) => {
+    if (!source || source.trim().startsWith('#')) return;
+    try {
+      const absolute = new URL(source.trim(), baseUrl);
+      const base = new URL(baseUrl);
+      absolute.hash = '';
+      base.hash = '';
+      if (['http:', 'https:'].includes(absolute.protocol) && absolute.href !== base.href && !pageUrls.includes(absolute.href)) {
+        pageUrls.push(absolute.href);
+      }
+    } catch { /* Ignore malformed page URLs. */ }
+  };
+  const imageExtension = (source) => /\.(?:avif|bmp|gif|jpe?g|png|svg|webp)(?:$|[?#])/i.test(source);
+  const isThumbnail = (source) => /(?:\/(?:th|thumb|thumbnail|small)(?:\/|[-_.])|(?:^|[_-])thumb(?:[_-.]|$)|(?:^|[_-])small(?:[_-.]|$))/i.test(source);
+  const largestSrcset = (value) => {
+    const candidates = value.split(',').map((item, index) => {
+      const [source, descriptor] = item.trim().split(/\s+/);
+      const numericDescriptor = descriptor ? Number.parseFloat(descriptor) : NaN;
+      return source ? { source, size: Number.isFinite(numericDescriptor) ? numericDescriptor : -1, index } : null;
+    }).filter(Boolean);
+    candidates.sort((a, b) => a.size - b.size || a.index - b.index);
+    return candidates[candidates.length - 1]?.source || '';
+  };
+
+  const tokens = html.match(/<\/?a\b[^>]*>|<(?:img|source)\b[^>]*>/gi) || [];
+  const anchorStack = [];
+  for (const tag of tokens) {
+    if (/^<\/a\b/i.test(tag)) {
+      anchorStack.pop();
+      continue;
     }
+    if (/^<a\b/i.test(tag)) {
+      anchorStack.push(attribute(tag, 'href'));
+      continue;
+    }
+    const sources = ['data-src', 'data-original', 'data-lazy-src', 'data-original-src', 'data-url', 'src', 'data-srcset', 'srcset']
+      .map((name) => ({ name, value: attribute(tag, name) })).filter((item) => item.value);
+    if (!sources.length) continue;
+    const href = anchorStack.length ? anchorStack[anchorStack.length - 1] : '';
+    if (href && imageExtension(href)) {
+      addImage(href);
+      continue;
+    }
+    if (href) {
+      addPageUrl(href);
+      continue;
+    }
+    const lazySource = sources.find((item) => ['data-src', 'data-original', 'data-lazy-src', 'data-original-src', 'data-url'].includes(item.name));
+    if (lazySource) {
+      addImage(lazySource.value);
+      continue;
+    }
+    const largestSource = sources.find((item) => item.name.includes('srcset'));
+    if (largestSource) {
+      addImage(largestSrcset(largestSource.value));
+      continue;
+    }
+    const bestSource = sources.find((item) => !isThumbnail(item.value)) || sources[0];
+    addImage(bestSource.value);
   }
-  return { title: decodeHtml(normalizedTitle), images };
+  return { title: decodeHtml(normalizedTitle), images, pageUrls: pageUrls.slice(0, 30) };
 }
 
 export async function scrapePage(input) {
@@ -235,8 +301,69 @@ export async function scrapePage(input) {
   return parsePage(html, url.href);
 }
 
-export async function proxyImage(input) {
-  const { response } = await fetchRemote(input, 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8');
+export async function scrapeIndividualPage(input) {
+  const { response, url } = await fetchRemote(input, 'text/html,application/xhtml+xml');
+  const contentType = (response.headers.get('Content-Type') || '').toLowerCase();
+  if (contentType && !contentType.includes('text/html') && !contentType.includes('application/xhtml+xml')) {
+    await response.body?.cancel();
+    throw new ProxyError('O endereço não retornou uma página HTML.', 415);
+  }
+  const html = await readLimitedText(response, MAX_HTML_BYTES);
+  const parsed = parsePage(html, url.href);
+  const metaTags = html.match(/<meta\b[^>]*>/gi) || [];
+  const imageTags = html.match(/<(?:img|source)\b[^>]*>/gi) || [];
+  const mainContent = html.match(/<(?:main|article)\b[^>]*>[\s\S]*?<\/(?:main|article)\s*>/gi) || [];
+  const preferredContent = mainContent.length ? mainContent.join('\n') : html;
+  const candidates = [];
+  const addCandidate = (source, priority, width = 0, height = 0) => {
+    if (!source || /^(?:data:|blob:|javascript:)/i.test(source)) return;
+    try {
+      const absolute = new URL(source.trim(), url.href);
+      if (!['http:', 'https:'].includes(absolute.protocol)) return;
+      const thumbnail = /(?:\/(?:th|thumb|thumbnail|small)(?:\/|[-_.])|(?:^|[_-])thumb(?:[_-.]|$)|(?:^|[_-])small(?:[_-.]|$))/i.test(absolute.pathname);
+      const adjustedPriority = priority + (thumbnail ? -2 : 0);
+      const existing = candidates.find((candidate) => candidate.url === absolute.href);
+      if (existing) {
+        existing.priority = Math.max(existing.priority, adjustedPriority);
+        existing.area = Math.max(existing.area, width * height);
+      } else {
+        candidates.push({ url: absolute.href, priority: adjustedPriority, area: width * height });
+      }
+    } catch { /* Ignore malformed image URLs. */ }
+  };
+
+  for (const tag of metaTags) {
+    const property = attribute(tag, 'property').toLowerCase();
+    const name = attribute(tag, 'name').toLowerCase();
+    if (property === 'og:image' || property === 'og:image:url' || name === 'twitter:image') {
+      addCandidate(attribute(tag, 'content'), 4);
+    }
+  }
+  for (const tag of imageTags) {
+    const inMainContent = preferredContent.includes(tag);
+    const priority = inMainContent ? 3 : 1;
+    const width = Number(attribute(tag, 'width')) || 0;
+    const height = Number(attribute(tag, 'height')) || 0;
+    for (const name of ['data-src', 'data-original', 'data-lazy-src', 'data-original-src', 'data-url', 'src']) {
+      const value = attribute(tag, name);
+    if (value) {
+      const lazyPriority = name === 'src' ? 0 : 0.2;
+      addCandidate(value, priority + lazyPriority, width, height);
+    }
+    for (const name of ['srcset', 'data-srcset']) {
+      const value = attribute(tag, name);
+      if (value) {
+        const largest = largestSrcset(value);
+        if (largest) addCandidate(largest, priority + 0.1, width, height);
+      }
+    }
+  }
+  candidates.sort((a, b) => b.priority - a.priority || b.area - a.area);
+  return { title: parsed.title, image: candidates[0]?.url || '', images: candidates.map((candidate) => candidate.url) };
+}
+
+export async function proxyImage(input, referer) {
+  const { response } = await fetchRemote(input, 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8', referer);
   const contentType = response.headers.get('Content-Type') || 'application/octet-stream';
   if (!contentType.toLowerCase().startsWith('image/')) {
     await response.body?.cancel();

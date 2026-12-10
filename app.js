@@ -16,6 +16,12 @@
   function escapeHtml(value) {
     return String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
   }
+  function imageProxyUrl(src, referer) {
+    if (!src || /^(?:data:|blob:)/i.test(src) || src.startsWith('/api/image-proxy?')) return src;
+    const params = new URLSearchParams({ url: src });
+    if (referer) params.set('referer', referer);
+    return `/api/image-proxy?${params.toString()}`;
+  }
   function comicValue(comic, key, fallbacks) {
     const names = [col.comic[key], ...(fallbacks || [])].filter(Boolean);
     for (const name of names) if (comic[name] != null) return comic[name];
@@ -62,7 +68,7 @@
       const categoryName = comicValue(comic, 'category', ['category']);
       const pageCount = Number(comic.total_paginas ?? comic.page_count ?? state.pageCounts.get(String(comic.id)) ?? 0);
       return `<article class="comic-card" tabindex="0" role="button" data-comic-id="${escapeHtml(comic.id)}" aria-label="Ler ${escapeHtml(title)}">
-        <div class="comic-cover">${cover ? `<img loading="lazy" src="${escapeHtml(cover)}" alt="Capa de ${escapeHtml(title)}" onerror="this.remove()">` : '<div class="cover-fallback" aria-hidden="true">✦</div>'}${categoryName ? `<span class="comic-tag">${escapeHtml(categoryName)}</span>` : ''}</div>
+        <div class="comic-cover">${cover ? `<img loading="lazy" src="${escapeHtml(imageProxyUrl(cover))}" alt="Capa de ${escapeHtml(title)}" onerror="this.remove()">` : '<div class="cover-fallback" aria-hidden="true">✦</div>'}${categoryName ? `<span class="comic-tag">${escapeHtml(categoryName)}</span>` : ''}</div>
         <h3 title="${escapeHtml(title)}">${escapeHtml(title)}</h3><span class="comic-meta">${pageCount ? `${pageCount} páginas` : 'Abrir para ler'}</span>
       </article>`;
     }).join('');
@@ -81,11 +87,16 @@
     state.current = {
       id: comic.id,
       title: comicValue(comic, 'title', ['title', 'nome']) || 'Quadrinho',
-      pages: data.map((page) => ({
-        src: pageValue(page, 'image', ['image_url', 'url', 'imagem']),
-        pt: pageValue(page, 'portuguese', ['texto_ptbr', 'traducao', 'translation']) || '',
-        en: pageValue(page, 'english', ['texto_original', 'original_text']) || ''
-      }))
+      pages: data.map((page) => {
+        const translation = pageValue(page, 'portuguese', ['texto_ptbr', 'traducao', 'translation']) || '';
+        const balloonData = window.QIABalloons.isStructured(translation);
+        return {
+          src: pageValue(page, 'image', ['image_url', 'url', 'imagem']),
+          pt: balloonData ? '' : translation,
+          balloons: window.QIABalloons.parse(translation),
+          en: pageValue(page, 'english', ['texto_original', 'original_text']) || ''
+        };
+      })
     };
     state.page = 0;
     state.zoom = 1;
@@ -105,14 +116,39 @@
     $('reader-pages').classList.toggle('vertical', state.vertical);
     $('reader-pages').innerHTML = list.map((index) => {
       const page = pages[index];
-      const caption = state.captions ? (page.pt || page.en) : '';
-      return `<div class="reader-page" data-index="${index}"><img src="${escapeHtml(page.src)}" alt="Página ${index + 1}" style="--zoom:${state.zoom}" loading="${index > 2 ? 'lazy' : 'eager'}">${caption ? `<div class="translation-bubble">${escapeHtml(caption)}</div>` : ''}</div>`;
+      const balloons = state.captions ? page.balloons : [];
+      const caption = state.captions && !balloons.length ? (page.pt || page.en) : '';
+      const overlays = balloons.map((balloon) => {
+        const [ymin, xmin, ymax, xmax] = balloon.box_2d.map((value) => Math.max(0, Math.min(1000, Number(value))));
+        return `<div class="reader-balloon" style="left:${xmin / 10}%;top:${ymin / 10}%;width:${(xmax - xmin) / 10}%;height:${(ymax - ymin) / 10}%">${escapeHtml(balloon.translated)}</div>`;
+      }).join('');
+      return `<div class="reader-page" data-index="${index}"><div class="page-image-wrap" style="--zoom:${state.zoom}"><img src="${escapeHtml(imageProxyUrl(page.src))}" alt="Página ${index + 1}" loading="${index > 2 ? 'lazy' : 'eager'}">${overlays ? `<div class="reader-balloons">${overlays}</div>` : ''}${caption ? `<div class="translation-bubble">${escapeHtml(caption)}</div>` : ''}</div></div>`;
     }).join('');
-    $('reader-pages').querySelectorAll('.reader-page img').forEach((img) => img.addEventListener('click', () => {
-      state.zoom = state.zoom > 1 ? 1 : 1.65;
-      img.classList.toggle('zoomed', state.zoom > 1);
-      img.style.setProperty('--zoom', state.zoom);
-    }));
+    $('reader-pages').querySelectorAll('.reader-page img').forEach((img) => {
+      img.addEventListener('click', (event) => {
+        if (state.vertical) return;
+        const bounds = img.getBoundingClientRect();
+        const relativeX = (event.clientX - bounds.left) / bounds.width;
+        changePage(relativeX < 0.38 ? -1 : 1);
+      });
+      img.addEventListener('load', () => fitBalloonText(img.closest('.page-image-wrap')));
+      if (img.complete) fitBalloonText(img.closest('.page-image-wrap'));
+    });
+  }
+  function fitBalloonText(wrapper) {
+    if (!wrapper) return;
+    wrapper.querySelectorAll('.reader-balloon').forEach((balloon) => {
+      const bounds = balloon.getBoundingClientRect();
+      let size = Math.max(7, Math.min(28, bounds.height * 0.28, bounds.width * 0.16));
+      balloon.style.fontSize = `${size}px`;
+      while ((balloon.scrollHeight > balloon.clientHeight || balloon.scrollWidth > balloon.clientWidth) && size > 7) {
+        size -= 1;
+        balloon.style.fontSize = `${size}px`;
+      }
+      window.addEventListener('resize', () => {
+        $('reader-pages').querySelectorAll('.page-image-wrap').forEach(fitBalloonText);
+      });
+    });
   }
   function closeReader() {
     $('reader').classList.add('hidden');
@@ -144,7 +180,8 @@
         await new Promise((resolve, reject) => { image.onload = resolve; image.onerror = reject; image.src = imageUrl; });
         if (index) pdf.addPage();
         const margin = 24;
-        const availableHeight = pdf.internal.pageSize.getHeight() - margin * 2 - (state.captions && p.pt ? 55 : 0);
+        const balloons = state.captions ? p.balloons : [];
+        const availableHeight = pdf.internal.pageSize.getHeight() - margin * 2 - (state.captions && p.pt && !balloons.length ? 55 : 0);
         const scale = Math.min((pdf.internal.pageSize.getWidth() - margin * 2) / image.naturalWidth, availableHeight / image.naturalHeight);
         const width = image.naturalWidth * scale;
         const height = image.naturalHeight * scale;
@@ -154,8 +191,9 @@
         const context = canvas.getContext('2d');
         if (!context) throw new Error('Não foi possível preparar a imagem para o PDF.');
         context.drawImage(image, 0, 0);
+        if (balloons.length) window.QIABalloons.draw(context, canvas.width, canvas.height, balloons);
         pdf.addImage(canvas.toDataURL('image/jpeg', 0.94), 'JPEG', (pdf.internal.pageSize.getWidth() - width) / 2, margin, width, height);
-        if (state.captions && p.pt) {
+        if (state.captions && p.pt && !balloons.length) {
           pdf.setFontSize(11);
           const lines = pdf.splitTextToSize(p.pt, pdf.internal.pageSize.getWidth() - 48);
           pdf.text(lines, 24, margin + height + 16);
