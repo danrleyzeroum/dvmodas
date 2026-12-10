@@ -208,6 +208,13 @@
 .page-ptbr input {
   margin: 0;
 }
+.page-controls {
+  align-items: stretch;
+}
+.page-controls button {
+  width: 100%;
+  white-space: nowrap;
+}
 .admin-library-group {
   margin-bottom: 24px;
 }
@@ -354,6 +361,11 @@
     width: 100%;
     flex-direction: column;
   }
+  .page-controls {
+    grid-column: 1 / -1;
+    flex-direction: column;
+    width: 100%;
+  }
   .series-dialog-panel {
     padding: 14px;
   }
@@ -369,5 +381,12 @@
   .series-issue button:last-child {
     grid-column: 2 / -1;
     justify-self: end;
+  }
+}
+@media (max-width: 760px) {
+  .page-controls {
+    grid-column: 1 / -1;
+    flex-direction: column;
+    width: 100%;
   }
 }

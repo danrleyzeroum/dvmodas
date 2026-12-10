@@ -639,7 +639,8 @@
         <div class="page-controls">
           <button type="button" data-action="up" data-index="${index}" aria-label="Mover para cima" ${index === 0 ? 'disabled' : ''}>↑</button>
           <button type="button" data-action="down" data-index="${index}" aria-label="Mover para baixo" ${index === state.pages.length - 1 ? 'disabled' : ''}>↓</button>
-          <button type="button" data-action="translate" data-index="${index}">Traduzir página</button>
+          <button type="button" data-action="translate-gemini" data-index="${index}">Traduzir com IA</button>
+          <button type="button" data-action="translate-ocr" data-index="${index}">Traduzir com OCR</button>
           <button type="button" data-action="remove" data-index="${index}" class="remove-page">Remover</button>
         </div>
       </article>`).join('');
@@ -667,8 +668,8 @@
       const index = Number(button.dataset.index);
       if (button.dataset.action === 'remove') {
         state.pages.splice(index, 1);
-      } else if (button.dataset.action === 'translate') {
-        translateSinglePage(index, button);
+      } else if (button.dataset.action === 'translate-gemini' || button.dataset.action === 'translate-ocr') {
+        translateSinglePage(index, button, button.dataset.action === 'translate-gemini' ? 'gemini' : 'ocr');
         return;
       } else {
         const target = button.dataset.action === 'up' ? index - 1 : index + 1;
@@ -928,31 +929,35 @@
     }
     throw new Error('Gemini excedeu o limite de tentativas.');
   }
-  async function translateSinglePage(index, button) {
+  async function translateSinglePage(index, button, engine) {
     const apiKey = $('gemini-key').value.trim();
     const page = state.pages[index];
     if (isPagePtBr(page)) {
       status('publish-status', `Página ${index + 1} marcada como pt-BR; tradução ignorada.`);
       return;
     }
-    if (!apiKey) {
+    if (engine === 'gemini' && !apiKey) {
       status('publish-status', 'Informe a chave da API do Gemini para traduzir esta página.', true);
       return;
     }
-    button.disabled = true;
+    const pageButtons = [...button.closest('.page-controls').querySelectorAll('button')];
+    pageButtons.forEach((actionButton) => { actionButton.disabled = true; });
     setSeriesOpenButtonsDisabled(true);
     try {
-      const result = await translatePageWithFallback(page, apiKey, index + 1, state.pages.length);
-      page.balloons = result.balloons;
+      status('publish-status', `Traduzindo a página ${index + 1} com ${engine === 'gemini' ? 'Gemini' : 'OCR gratuito'}…`);
+      const balloons = engine === 'gemini'
+        ? await translateBalloonsWithGemini(page, apiKey, index + 1, state.pages.length)
+        : await translateBalloonsWithOcr(page, index + 1, state.pages.length);
+      page.balloons = balloons;
       page.balloonMode = true;
-      page.pt = JSON.stringify(result.balloons);
+      page.pt = JSON.stringify(balloons);
       saveActiveChapterDraft(true);
       renderPages();
-      status('publish-status', `Página ${index + 1} traduzida com ${result.engine}.`);
+      status('publish-status', `Página ${index + 1} traduzida com ${engine === 'gemini' ? 'Gemini' : 'OCR gratuito'}.`);
     } catch (error) {
       status('publish-status', `Falha ao traduzir a página ${index + 1}: ${error.message}`, true);
     } finally {
-      if (button.isConnected) button.disabled = false;
+      pageButtons.forEach((actionButton) => { if (actionButton.isConnected) actionButton.disabled = false; });
       setSeriesOpenButtonsDisabled(false);
     }
   }
@@ -997,7 +1002,7 @@
       return;
     }
     const buttons = [$('translate-balloon-gemini'), $('translate-balloon-ocr')];
-    const pageButtons = [...document.querySelectorAll('[data-action="translate"]')];
+    const pageButtons = [...document.querySelectorAll('[data-action="translate-gemini"], [data-action="translate-ocr"]')];
     buttons.forEach((button) => { button.disabled = true; });
     pageButtons.forEach((button) => { button.disabled = true; });
     setSeriesOpenButtonsDisabled(true);
