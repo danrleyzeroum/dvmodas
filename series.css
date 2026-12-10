@@ -68,6 +68,27 @@
 .series-chapter-row span {
   overflow-wrap: anywhere;
 }
+.series-chapter-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.series-edited-badge {
+  padding: 3px 7px;
+  border: 1px solid #c5f46b55;
+  border-radius: 999px;
+  color: var(--accent);
+  font-size: 10px;
+  white-space: nowrap;
+}
+.series-edited-badge[hidden] {
+  display: none;
+}
+#rename-series-episodes {
+  padding: 7px 10px;
+  font-size: 11px;
+  white-space: nowrap;
+}
 .series-auto-translate {
   display: flex;
   align-items: center;
@@ -163,6 +184,9 @@
   }
   .series-chapter-row > button {
     width: 100%;
+  }
+  #rename-series-episodes {
+    white-space: normal;
   }
   .series-dialog-panel {
     padding: 14px;

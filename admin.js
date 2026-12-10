@@ -1,7 +1,7 @@
 (() => {
   const config = window.QIA_CONFIG;
   const client = window.supabase.createClient(config.supabaseUrl, config.supabaseAnonKey);
-  const state = { pages: [], comics: [], sourceUrl: '', seriesTitle: '', seriesChapters: [] };
+  const state = { pages: [], comics: [], sourceUrl: '', seriesTitle: '', seriesChapters: [], activeSeriesChapter: null };
   const $ = (id) => document.getElementById(id);
   const comicCols = config.columns.comic;
   const pageCols = config.columns.page;
@@ -115,16 +115,65 @@
     if (!pages.length) throw new Error('Nenhuma página foi encontrada neste capítulo.');
     return { title: result.title || title || 'Sem título', pages };
   }
+  function clonePages(pages) {
+    return (pages || []).map((page) => ({
+      ...page,
+      balloons: Array.isArray(page.balloons) ? page.balloons.map((balloon) => ({
+        ...balloon,
+        box_2d: Array.isArray(balloon.box_2d) ? [...balloon.box_2d] : balloon.box_2d
+      })) : []
+    }));
+  }
+  function updateChapterEditedBadge(chapter) {
+    const index = state.seriesChapters.indexOf(chapter);
+    if (index < 0) return;
+    const row = $('series-chapter-list').querySelector(`[data-series-index="${index}"]`);
+    const title = row?.querySelector('.series-chapter-title > span:first-child');
+    const badge = row?.querySelector('.series-edited-badge');
+    if (title) title.textContent = chapter.title;
+    if (badge) badge.hidden = !chapter.edited;
+  }
+  function saveActiveChapterDraft(markEdited = false) {
+    const chapter = state.activeSeriesChapter;
+    if (!chapter) return;
+    const title = $('comic-title').value.trim();
+    if (title) chapter.title = title;
+    chapter.coverUrl = $('comic-cover').value.trim();
+    chapter.sinopse = $('comic-synopsis').value;
+    chapter.pages = clonePages(state.pages);
+    chapter.loaded = true;
+    if (markEdited) chapter.edited = true;
+    updateChapterEditedBadge(chapter);
+  }
+  function setSeriesOpenButtonsDisabled(disabled) {
+    $('series-chapter-list').querySelectorAll('[data-series-open]').forEach((button) => { button.disabled = disabled; });
+  }
+  async function loadChapterDraft(chapter, progressId) {
+    if (!chapter.loaded) {
+      const result = await extractChapterPages(chapter.url, progressId, chapter.title);
+      chapter.title = chapter.title || result.title;
+      chapter.pages = clonePages(result.pages);
+      chapter.coverUrl = chapter.coverUrl || result.pages[0]?.src || '';
+      chapter.sinopse = chapter.sinopse || '';
+      chapter.loaded = true;
+    }
+    return {
+      title: chapter.title,
+      coverUrl: chapter.coverUrl || chapter.pages[0]?.src || '',
+      sinopse: chapter.sinopse || '',
+      pages: clonePages(chapter.pages)
+    };
+  }
   function renderSeriesChapters() {
     const panel = $('series-import-panel');
     const chapters = state.seriesChapters;
     panel.classList.toggle('hidden', chapters.length === 0);
     $('series-import-count').textContent = `${chapters.length} capítulo(s) encontrado(s)`;
     $('series-chapter-list').innerHTML = chapters.map((chapter, index) => `
-      <article class="series-chapter-row">
+      <article class="series-chapter-row" data-series-index="${index}">
         <label><input type="checkbox" data-series-selected="${index}" ${chapter.selected ? 'checked' : ''}>
           ${chapter.coverUrl ? `<img loading="lazy" src="${escapeHtml(imageProxyUrl(chapter.coverUrl))}" alt="">` : ''}
-          <span>${escapeHtml(chapter.title)}</span>
+          <span class="series-chapter-title"><span>${escapeHtml(chapter.title)}</span><span class="series-edited-badge"${chapter.edited ? '' : ' hidden'}>Editado</span></span>
         </label>
         <button type="button" class="secondary-button" data-series-open="${index}">Abrir capítulo para editar</button>
       </article>`).join('');
@@ -136,22 +185,41 @@
     });
   }
   async function loadChapterIntoEditor(chapter) {
+    saveActiveChapterDraft();
     status('series-status', `Abrindo ${chapter.title}…`);
+    $('series-chapter-list').querySelectorAll('[data-series-open]').forEach((button) => { button.disabled = true; });
     try {
+      const draft = await loadChapterDraft(chapter, 'series-status');
+      state.activeSeriesChapter = chapter;
       state.sourceUrl = chapter.url;
       $('source-url').value = chapter.url;
       $('scrape-mode').value = 'chapter';
-      const result = await extractChapterPages(chapter.url, 'series-status', chapter.title);
-      $('comic-title').value = chapter.title || result.title;
-      $('comic-cover').value = chapter.coverUrl || result.pages[0].src;
-      state.pages = result.pages;
+      $('comic-title').value = draft.title;
+      $('comic-cover').value = draft.coverUrl;
+      $('comic-synopsis').value = draft.sinopse;
+      state.pages = draft.pages;
       renderPages();
       status('series-status', `${chapter.title}: ${state.pages.length} página(s) pronta(s) para revisar.`);
       status('scan-status', '');
     } catch (error) {
       status('series-status', `Não foi possível abrir o capítulo: ${error.message}`, true);
+    } finally {
+      $('series-chapter-list').querySelectorAll('[data-series-open]').forEach((button) => { button.disabled = false; });
     }
   }
+  $('rename-series-episodes').addEventListener('click', () => {
+    if (!state.seriesChapters.length) return;
+    saveActiveChapterDraft();
+    state.seriesChapters.forEach((chapter, index) => {
+      chapter.title = `Episódio ${index + 1}`;
+      chapter.edited = true;
+    });
+    if (state.activeSeriesChapter) $('comic-title').value = state.activeSeriesChapter.title;
+    renderSeriesChapters();
+  });
+  ['comic-title', 'comic-cover', 'comic-synopsis'].forEach((id) => {
+    $(id).addEventListener('input', () => saveActiveChapterDraft(true));
+  });
   $('scan-page').addEventListener('click', async () => {
     const url = $('source-url').value.trim();
     if (!url) { status('scan-status', 'Informe o endereço da página que deseja varrer.', true); return; }
@@ -161,16 +229,30 @@
       const result = await requestScrape(url, $('scrape-mode').value);
       state.sourceUrl = url;
       if (result.type === 'series' && Array.isArray(result.chapters)) {
+        saveActiveChapterDraft();
+        const existingChapters = new Map(state.seriesChapters.map((chapter) => [chapter.url, chapter]));
         state.seriesTitle = result.seriesTitle || result.title || '';
-        state.seriesChapters = result.chapters.map((chapter) => ({ ...chapter, selected: true }));
+        state.seriesChapters = result.chapters.map((chapter) => {
+          const existing = existingChapters.get(chapter.url);
+          return existing ? {
+            ...existing,
+            coverUrl: existing.coverUrl || chapter.coverUrl,
+            selected: existing.selected
+          } : {
+            ...chapter, pages: null, sinopse: '', edited: false, loaded: false, selected: true
+          };
+        });
+        state.activeSeriesChapter = null;
         $('comic-series').value = state.seriesTitle;
         renderSeriesChapters();
         status('scan-status', `Série encontrada: ${state.seriesChapters.length} capítulo(s). Escolha capítulos para editar ou importar em lote.`);
         return;
       }
+      saveActiveChapterDraft();
       if (state.seriesChapters.length && $('comic-series').value.trim() === state.seriesTitle) $('comic-series').value = '';
       state.seriesTitle = '';
       state.seriesChapters = [];
+      state.activeSeriesChapter = null;
       renderSeriesChapters();
       if (!$('comic-title').value.trim() && result.title) $('comic-title').value = result.title;
       const chapter = await extractChapterPages(url, 'scan-status', result.title);
@@ -193,6 +275,7 @@
     }
     $('manual-image-urls').value = '';
     renderPages();
+    saveActiveChapterDraft(true);
   });
   function renderPages() {
     $('page-count').textContent = String(state.pages.length);
@@ -227,12 +310,14 @@
     });
     $('import-pages').querySelectorAll('[data-field]').forEach((input) => input.addEventListener('input', () => {
       state.pages[Number(input.dataset.index)][input.dataset.field] = input.value;
+      saveActiveChapterDraft(true);
     }));
     $('import-pages').querySelectorAll('[data-balloon-field]').forEach((input) => input.addEventListener('input', () => {
       const page = state.pages[Number(input.dataset.index)];
       const balloon = page.balloons[Number(input.dataset.balloonIndex)];
       balloon[input.dataset.balloonField] = input.value;
       page.pt = JSON.stringify(page.balloons);
+      saveActiveChapterDraft(true);
     }));
     $('import-pages').querySelectorAll('[data-action]').forEach((button) => button.addEventListener('click', () => {
       const index = Number(button.dataset.index);
@@ -246,6 +331,7 @@
         [state.pages[index], state.pages[target]] = [state.pages[target], state.pages[index]];
       }
       renderPages();
+      saveActiveChapterDraft(true);
     }));
   }
   async function translate(text) {
@@ -475,31 +561,37 @@
     }
     const page = state.pages[index];
     button.disabled = true;
+    setSeriesOpenButtonsDisabled(true);
     try {
       status('publish-status', `Traduzindo a página ${index + 1} com Gemini…`);
       const balloons = await translateBalloonsWithGemini(page, apiKey, index + 1, state.pages.length);
       page.balloons = balloons;
       page.balloonMode = true;
       page.pt = JSON.stringify(balloons);
+      saveActiveChapterDraft(true);
       renderPages();
       status('publish-status', `Página ${index + 1} traduzida com Gemini.`);
     } catch (error) {
       status('publish-status', `Falha ao traduzir a página ${index + 1}: ${error.message}`, true);
     } finally {
       if (button.isConnected) button.disabled = false;
+      setSeriesOpenButtonsDisabled(false);
     }
   }
   $('translate-all').addEventListener('click', async () => {
     const candidates = state.pages.map((page, index) => ({ page, index })).filter(({ page }) => page.en.trim() && !page.pt.trim());
     if (!candidates.length) { status('publish-status', 'Preencha o texto original nas páginas que deseja traduzir.'); return; }
     $('translate-all').disabled = true;
+    setSeriesOpenButtonsDisabled(true);
     for (let i = 0; i < candidates.length; i++) {
       status('publish-status', `Traduzindo ${i + 1} de ${candidates.length}…`);
       try { candidates[i].page.pt = await translate(candidates[i].page.en); }
       catch (error) { status('publish-status', `A tradução da página ${candidates[i].index + 1} falhou: ${error.message}. Você pode preencher o texto manualmente.`, true); }
     }
+    saveActiveChapterDraft(true);
     renderPages();
     $('translate-all').disabled = false;
+    setSeriesOpenButtonsDisabled(false);
     status('publish-status', 'Tradução pronta. Revise as legendas antes de publicar.');
   });
 
@@ -531,6 +623,7 @@
     const pageButtons = [...document.querySelectorAll('[data-action="translate"]')];
     buttons.forEach((button) => { button.disabled = true; });
     pageButtons.forEach((button) => { button.disabled = true; });
+    setSeriesOpenButtonsDisabled(true);
     const failures = [];
     let geminiPages = 0;
     let ocrPages = 0;
@@ -552,6 +645,7 @@
           page.balloons = balloons;
           page.balloonMode = true;
           page.pt = JSON.stringify(balloons);
+          saveActiveChapterDraft(true);
         } catch (error) {
           failures.push(`Página ${index + 1}: ${error.message}`);
         }
@@ -568,6 +662,7 @@
     } finally {
       buttons.forEach((button) => { button.disabled = false; });
       pageButtons.forEach((button) => { if (button.isConnected) button.disabled = false; });
+      setSeriesOpenButtonsDisabled(false);
     }
   }
   $('translate-balloon-gemini').addEventListener('click', () => runBalloonTranslation('gemini'));
@@ -662,6 +757,7 @@
   });
 
   $('import-series-selected').addEventListener('click', async () => {
+    saveActiveChapterDraft();
     const chapters = state.seriesChapters.filter((chapter) => chapter.selected);
     const autoTranslate = $('series-auto-translate').checked;
     const apiKey = autoTranslate ? $('gemini-key').value.trim() : '';
@@ -673,6 +769,8 @@
 
     const button = $('import-series-selected');
     button.disabled = true;
+    $('rename-series-episodes').disabled = true;
+    setSeriesOpenButtonsDisabled(true);
     const failures = [];
     let imported = 0;
     try {
@@ -681,24 +779,30 @@
         const chapter = chapters[chapterIndex];
         try {
           status('series-status', `Importando capítulo ${chapterIndex + 1} de ${chapters.length}: ${chapter.title}…`);
-          const result = await extractChapterPages(chapter.url, 'series-status', chapter.title);
+          const draft = await loadChapterDraft(chapter, 'series-status');
+          const pages = draft.pages;
           if (autoTranslate) {
-            for (let pageIndex = 0; pageIndex < result.pages.length; pageIndex++) {
+            for (let pageIndex = 0; pageIndex < pages.length; pageIndex++) {
               if (pageIndex > 0) await wait(1500);
-              status('series-status', `Traduzindo ${chapter.title}: página ${pageIndex + 1} de ${result.pages.length}…`);
-              const page = result.pages[pageIndex];
-              page.balloons = await translateBalloonsWithGemini(page, apiKey, pageIndex + 1, result.pages.length, 'series-status');
+              const page = pages[pageIndex];
+              if (page.balloonMode && page.balloons?.some((balloon) => balloon.translated?.trim())) continue;
+              status('series-status', `Traduzindo ${chapter.title}: página ${pageIndex + 1} de ${pages.length}…`);
+              page.balloons = await translateBalloonsWithGemini(page, apiKey, pageIndex + 1, pages.length, 'series-status');
               page.balloonMode = true;
               page.pt = JSON.stringify(page.balloons);
+              chapter.pages = clonePages(pages);
+              chapter.loaded = true;
+              chapter.edited = true;
+              updateChapterEditedBadge(chapter);
             }
           }
           await publishComicRecord({
-            title: chapter.title || result.title,
+            title: chapter.title || draft.title,
             series: $('comic-series').value.trim() || state.seriesTitle,
             category: $('comic-category').value.trim(),
-            synopsis: $('comic-synopsis').value.trim(),
-            cover: chapter.coverUrl || result.pages[0].src,
-            pages: result.pages
+            synopsis: chapter.sinopse || '',
+            cover: chapter.coverUrl || pages[0]?.src,
+            pages
           });
           chapter.selected = false;
           imported++;
@@ -713,6 +817,8 @@
       if (imported) toast(`${imported} capítulo(s) publicado(s) na série.`);
     } finally {
       button.disabled = false;
+      $('rename-series-episodes').disabled = false;
+      setSeriesOpenButtonsDisabled(false);
     }
   });
 

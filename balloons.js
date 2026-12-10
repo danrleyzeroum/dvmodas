@@ -44,26 +44,58 @@
     return lines;
   }
 
+  function layout(context, width, height, balloon, minimumFontSize) {
+    const [ymin, xmin, ymax, xmax] = balloon.box_2d.map((value) => Math.max(0, Math.min(1000, Number(value))));
+    let x = width * xmin / 1000;
+    let y = height * ymin / 1000;
+    let boxWidth = width * (xmax - xmin) / 1000;
+    let boxHeight = height * (ymax - ymin) / 1000;
+    if (boxWidth < 2 || boxHeight < 2) return null;
+
+    const minFontSize = Number.isFinite(minimumFontSize) ? Math.max(7, minimumFontSize) : Math.max(7, width * 0.014);
+    const thinBox = boxHeight < minFontSize * 1.55;
+    if (thinBox) {
+      const horizontalPadding = Math.min(width * 0.05, boxWidth * 0.05);
+      const right = Math.min(width, x + boxWidth + horizontalPadding);
+      x = Math.max(0, x - horizontalPadding);
+      boxWidth = right - x;
+    }
+
+    const insetX = Math.min(5, boxWidth * 0.06);
+    const insetY = Math.min(5, boxHeight * 0.12, boxWidth * 0.06);
+    const textWidth = Math.max(1, boxWidth - insetX * 2);
+    let fontSize = Math.max(minFontSize, Math.min(30, boxHeight * 0.28, boxWidth * 0.16));
+    let lines;
+    const measureLines = () => {
+      context.font = `700 ${fontSize}px Arial, sans-serif`;
+      lines = wrapText(context, balloon.translated, textWidth);
+    };
+    measureLines();
+    while (lines.length * fontSize * 1.15 > boxHeight - insetY * 2 && fontSize > minFontSize) {
+      fontSize = Math.max(minFontSize, fontSize - 1);
+      measureLines();
+    }
+
+    if (thinBox) {
+      const requiredHeight = lines.length * fontSize * 1.15 + Math.max(insetY, fontSize * 0.12) * 2;
+      if (requiredHeight > boxHeight) {
+        const centerY = y + boxHeight / 2;
+        boxHeight = Math.min(height, requiredHeight);
+        y = Math.max(0, Math.min(height - boxHeight, centerY - boxHeight / 2));
+      }
+    }
+
+    return {
+      x, y, boxWidth, boxHeight, fontSize, lines,
+      insetX, insetY, lineHeight: fontSize * 1.15
+    };
+  }
+
   function draw(context, width, height, balloons) {
     for (const balloon of parse(balloons)) {
-      const [ymin, xmin, ymax, xmax] = balloon.box_2d.map((value) => Math.max(0, Math.min(1000, Number(value))));
-      const x = width * xmin / 1000;
-      const y = height * ymin / 1000;
-      const boxWidth = width * (xmax - xmin) / 1000;
-      const boxHeight = height * (ymax - ymin) / 1000;
-      if (boxWidth < 2 || boxHeight < 2) continue;
-
-      const inset = Math.min(5, boxWidth * 0.06, boxHeight * 0.12);
-      const textWidth = Math.max(1, boxWidth - inset * 2);
-      let fontSize = Math.max(7, Math.min(30, boxHeight * 0.28, boxWidth * 0.16));
-      let lines;
-      do {
-        context.font = `700 ${fontSize}px Arial, sans-serif`;
-        lines = wrapText(context, balloon.translated, textWidth);
-        if (lines.length * fontSize * 1.15 <= boxHeight - inset * 2 || fontSize <= 7) break;
-        fontSize = Math.max(7, fontSize - 1);
-      } while (true);
-
+      const box = layout(context, width, height, balloon);
+      if (!box) continue;
+      const { x, y, boxWidth, boxHeight, fontSize, lines, insetX, insetY, lineHeight } = box;
       const radius = Math.min(12, boxHeight / 4, boxWidth / 4);
       context.beginPath();
       if (typeof context.roundRect === 'function') {
@@ -84,11 +116,10 @@
       context.textAlign = 'center';
       context.textBaseline = 'middle';
       context.font = `700 ${fontSize}px Arial, sans-serif`;
-      const lineHeight = fontSize * 1.15;
       const firstY = y + boxHeight / 2 - (lines.length - 1) * lineHeight / 2;
-      lines.forEach((line, index) => context.fillText(line, x + boxWidth / 2, firstY + index * lineHeight, textWidth));
+      lines.forEach((line, index) => context.fillText(line, x + boxWidth / 2, firstY + index * lineHeight, boxWidth - insetX * 2));
     }
   }
 
-  window.QIABalloons = Object.freeze({ parse, isStructured, draw });
+  window.QIABalloons = Object.freeze({ parse, isStructured, layout, draw });
 })();

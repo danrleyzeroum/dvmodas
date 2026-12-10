@@ -207,9 +207,9 @@
       const page = pages[index];
       const balloons = state.captions ? page.balloons : [];
       const caption = state.captions && !balloons.length ? (page.pt || page.en) : '';
-      const overlays = balloons.map((balloon) => {
+      const overlays = balloons.map((balloon, balloonIndex) => {
         const [ymin, xmin, ymax, xmax] = balloon.box_2d.map((value) => Math.max(0, Math.min(1000, Number(value))));
-        return `<div class="reader-balloon" style="left:${xmin / 10}%;top:${ymin / 10}%;width:${(xmax - xmin) / 10}%;height:${(ymax - ymin) / 10}%">${escapeHtml(balloon.translated)}</div>`;
+        return `<div class="reader-balloon" data-balloon-index="${balloonIndex}" data-translation="${escapeHtml(balloon.translated)}" style="left:${xmin / 10}%;top:${ymin / 10}%;width:${(xmax - xmin) / 10}%;height:${(ymax - ymin) / 10}%">${escapeHtml(balloon.translated)}</div>`;
       }).join('');
       return `<div class="reader-page" data-index="${index}"><div class="page-image-wrap" style="--zoom:${state.zoom}"><img src="${escapeHtml(imageProxyUrl(page.src))}" alt="Página ${index + 1}" loading="${index > 2 ? 'lazy' : 'eager'}">${overlays ? `<div class="reader-balloons">${overlays}</div>` : ''}${caption ? `<div class="translation-bubble">${escapeHtml(caption)}</div>` : ''}</div></div>`;
     }).join('');
@@ -226,19 +226,42 @@
   }
   function fitBalloonText(wrapper) {
     if (!wrapper) return;
+    const image = wrapper.querySelector('img');
+    const pageIndex = Number(wrapper.closest('.reader-page')?.dataset.index);
+    const page = state.current?.pages[pageIndex];
+    if (!image?.naturalWidth || !image.naturalHeight || !page) return;
+    if (!balloonMeasureContext) balloonMeasureContext = document.createElement('canvas').getContext('2d');
+    if (!balloonMeasureContext) return;
+
+    const displayScale = image.clientWidth / image.naturalWidth;
+    if (!displayScale) return;
+    const minimumDisplayFont = Math.max(11, Math.min(15, window.innerWidth * 0.014));
     wrapper.querySelectorAll('.reader-balloon').forEach((balloon) => {
-      const bounds = balloon.getBoundingClientRect();
-      let size = Math.max(7, Math.min(28, bounds.height * 0.28, bounds.width * 0.16));
-      balloon.style.fontSize = `${size}px`;
-      while ((balloon.scrollHeight > balloon.clientHeight || balloon.scrollWidth > balloon.clientWidth) && size > 7) {
-        size -= 1;
-        balloon.style.fontSize = `${size}px`;
-      }
-      window.addEventListener('resize', () => {
-        $('reader-pages').querySelectorAll('.page-image-wrap').forEach(fitBalloonText);
-      });
+      const index = Number(balloon.dataset.balloonIndex);
+      const layout = window.QIABalloons.layout(
+        balloonMeasureContext,
+        image.naturalWidth,
+        image.naturalHeight,
+        page.balloons[index],
+        minimumDisplayFont / displayScale
+      );
+      if (!layout) return;
+      balloon.style.left = `${layout.x / image.naturalWidth * 100}%`;
+      balloon.style.top = `${layout.y / image.naturalHeight * 100}%`;
+      balloon.style.width = `${layout.boxWidth / image.naturalWidth * 100}%`;
+      balloon.style.height = `${layout.boxHeight / image.naturalHeight * 100}%`;
+      balloon.style.fontSize = `${layout.fontSize * displayScale}px`;
+      balloon.style.padding = `${layout.insetY * displayScale}px ${layout.insetX * displayScale}px`;
+      balloon.style.lineHeight = '1.15';
+      balloon.textContent = layout.lines.join('\n');
     });
   }
+  let balloonMeasureContext;
+  window.addEventListener('resize', () => {
+    window.requestAnimationFrame(() => {
+      $('reader-pages').querySelectorAll('.page-image-wrap').forEach(fitBalloonText);
+    });
+  });
   function closeReader() {
     $('reader').classList.add('hidden');
     document.body.style.overflow = '';
