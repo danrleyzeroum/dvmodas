@@ -1,7 +1,7 @@
 (() => {
   const config = window.QIA_CONFIG;
   const client = window.supabase.createClient(config.supabaseUrl, config.supabaseAnonKey);
-  const state = { comics: [], pageCounts: new Map(), current: null, page: 0, zoom: 1, vertical: false, captions: true };
+  const state = { comics: [], pageCounts: new Map(), seriesGroups: new Map(), current: null, page: 0, zoom: 1, vertical: false, captions: true };
   const $ = (id) => document.getElementById(id);
   const col = config.columns;
   let toastTimer;
@@ -32,6 +32,11 @@
     for (const name of names) if (page[name] != null) return page[name];
     return '';
   }
+  function comicCategories(comic) {
+    const value = comicValue(comic, 'category', ['category']);
+    return [...new Set((Array.isArray(value) ? value : String(value || '').split(/[,;\n]/))
+      .map((category) => String(category).trim()).filter(Boolean))];
+  }
 
   async function loadComics() {
     const { data, error } = await client.from(config.tables.comics).select('*');
@@ -49,34 +54,118 @@
   function renderCategories() {
     const select = $('category-filter');
     const selected = select.value;
-    const categories = [...new Set(state.comics.map((q) => comicValue(q, 'category', ['category'])).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'pt-BR'));
-    select.innerHTML = '<option value="">Todas as categorias</option>' + categories.map((cat) => `<option value="${escapeHtml(cat)}">${escapeHtml(cat)}</option>`).join('');
+    const categories = [...new Set(state.comics.flatMap(comicCategories))].sort((a, b) => a.localeCompare(b, 'pt-BR'));
+    select.innerHTML = '<option value="">Todos os gêneros</option>' + categories.map((cat) => `<option value="${escapeHtml(cat)}">${escapeHtml(cat)}</option>`).join('');
     select.value = categories.includes(selected) ? selected : '';
   }
   function renderComics() {
     const query = $('search').value.trim().toLocaleLowerCase('pt-BR');
     const category = $('category-filter').value;
-    const visible = state.comics.filter((comic) => {
-      const title = comicValue(comic, 'title', ['title', 'nome']);
-      return title.toLocaleLowerCase('pt-BR').includes(query) && (!category || comicValue(comic, 'category', ['category']) === category);
+    const items = [];
+    const groups = new Map();
+    for (const comic of state.comics) {
+      const series = String(comicValue(comic, 'series', ['serie', 'series']) || '').trim();
+      if (!series) {
+        items.push({ type: 'comic', comic });
+        continue;
+      }
+      const key = series.toLocaleLowerCase('pt-BR');
+      if (!groups.has(key)) {
+        const group = { type: 'series', key, title: series, comics: [] };
+        groups.set(key, group);
+        items.push(group);
+      }
+      groups.get(key).comics.push(comic);
+    }
+    state.seriesGroups = new Map([...groups].map(([key, group]) => {
+      group.comics.sort((a, b) => String(comicValue(a, 'title', ['title', 'nome']))
+        .localeCompare(String(comicValue(b, 'title', ['title', 'nome'])), 'pt-BR', { numeric: true, sensitivity: 'base' }));
+      return [key, group];
+    }));
+
+    const visible = items.filter((item) => {
+      const comics = item.type === 'series' ? item.comics : [item.comic];
+      const matchesQuery = !query || (item.type === 'series' && item.title.toLocaleLowerCase('pt-BR').includes(query)) ||
+        comics.some((comic) => String(comicValue(comic, 'title', ['title', 'nome']) || '').toLocaleLowerCase('pt-BR').includes(query));
+      const matchesCategory = !category || comics.some((comic) => comicCategories(comic).includes(category));
+      return matchesQuery && matchesCategory;
     });
-    $('comic-count').textContent = `${visible.length} ${visible.length === 1 ? 'quadrinho' : 'quadrinhos'}`;
+    $('comic-count').textContent = `${visible.length} ${visible.length === 1 ? 'item' : 'itens'}`;
     $('empty-state').classList.toggle('hidden', visible.length > 0);
-    $('comic-grid').innerHTML = visible.map((comic) => {
-      const title = comicValue(comic, 'title', ['title', 'nome']) || 'Sem título';
-      const cover = comicValue(comic, 'cover', ['cover_url', 'capa']);
-      const categoryName = comicValue(comic, 'category', ['category']);
-      const pageCount = Number(comic.total_paginas ?? comic.page_count ?? state.pageCounts.get(String(comic.id)) ?? 0);
-      return `<article class="comic-card" tabindex="0" role="button" data-comic-id="${escapeHtml(comic.id)}" aria-label="Ler ${escapeHtml(title)}">
-        <div class="comic-cover">${cover ? `<img loading="lazy" src="${escapeHtml(imageProxyUrl(cover))}" alt="Capa de ${escapeHtml(title)}" onerror="this.remove()">` : '<div class="cover-fallback" aria-hidden="true">✦</div>'}${categoryName ? `<span class="comic-tag">${escapeHtml(categoryName)}</span>` : ''}</div>
-        <h3 title="${escapeHtml(title)}">${escapeHtml(title)}</h3><span class="comic-meta">${pageCount ? `${pageCount} páginas` : 'Abrir para ler'}</span>
+    $('comic-grid').innerHTML = visible.map((item) => {
+      const isSeries = item.type === 'series';
+      const firstComic = isSeries ? item.comics[0] : item.comic;
+      const title = isSeries ? item.title : comicValue(firstComic, 'title', ['title', 'nome']) || 'Sem título';
+      const cover = comicValue(firstComic, 'cover', ['cover_url', 'capa']);
+      const categories = [...new Set(item.type === 'series' ? item.comics.flatMap(comicCategories) : comicCategories(firstComic))];
+      const categoryTags = categories.length ? `<span class="comic-tag">${escapeHtml(categories.slice(0, 2).join(' · '))}</span>` : '';
+      const pageCount = Number(firstComic.total_paginas ?? firstComic.page_count ?? state.pageCounts.get(String(firstComic.id)) ?? 0);
+      const itemCount = isSeries ? `${item.comics.length} capítulos` : (pageCount ? `${pageCount} páginas` : 'Abrir para ler');
+      const identity = isSeries ? `data-series-key="${escapeHtml(item.key)}"` : `data-comic-id="${escapeHtml(firstComic.id)}"`;
+      const label = isSeries ? `Abrir série ${title}` : `Ler ${title}`;
+      return `<article class="comic-card" tabindex="0" role="button" ${identity} aria-label="${escapeHtml(label)}">
+        <div class="comic-cover">${cover ? `<img loading="lazy" src="${escapeHtml(imageProxyUrl(cover))}" alt="Capa de ${escapeHtml(title)}" onerror="this.remove()">` : '<div class="cover-fallback" aria-hidden="true">✦</div>'}${categoryTags}${isSeries ? `<span class="series-count-badge">${item.comics.length} capítulos</span>` : ''}</div>
+        <h3 title="${escapeHtml(title)}">${escapeHtml(title)}</h3><span class="comic-meta">${itemCount}</span>
       </article>`;
     }).join('');
-    $('comic-grid').querySelectorAll('[data-comic-id]').forEach((card) => {
-      const open = () => openComic(card.dataset.comicId);
+    $('comic-grid').querySelectorAll('[data-comic-id], [data-series-key]').forEach((card) => {
+      const open = () => card.dataset.seriesKey ? openSeries(card.dataset.seriesKey) : openComic(card.dataset.comicId);
       card.addEventListener('click', open);
       card.addEventListener('keydown', (event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); open(); } });
     });
+  }
+  function openSeries(key) {
+    const group = state.seriesGroups.get(key);
+    if (!group) return;
+    $('series-dialog-title').textContent = group.title;
+    $('series-dialog-chapters').innerHTML = group.comics.map((comic) => {
+      const title = comicValue(comic, 'title', ['title', 'nome']) || 'Sem título';
+      const cover = comicValue(comic, 'cover', ['cover_url', 'capa']);
+      const categories = comicCategories(comic).join(', ');
+      return `<article class="series-issue">
+        ${cover ? `<img loading="lazy" src="${escapeHtml(imageProxyUrl(cover))}" alt="">` : '<div class="series-issue-cover">✦</div>'}
+        <div class="series-issue-info"><strong>${escapeHtml(title)}</strong>${categories ? `<span>${escapeHtml(categories)}</span>` : ''}</div>
+        <button type="button" class="secondary-button" data-series-read="${escapeHtml(comic.id)}">Ler</button>
+        <button type="button" class="secondary-button" data-series-pdf="${escapeHtml(comic.id)}">PDF</button>
+      </article>`;
+    }).join('');
+    $('series-dialog-chapters').querySelectorAll('[data-series-read]').forEach((button) => {
+      button.addEventListener('click', () => {
+        closeSeriesDialog();
+        openComic(button.dataset.seriesRead);
+      });
+    });
+    $('series-dialog-chapters').querySelectorAll('[data-series-pdf]').forEach((button) => {
+      button.addEventListener('click', () => downloadSeriesPdf(button.dataset.seriesPdf));
+    });
+    $('series-dialog').classList.remove('hidden');
+    document.body.style.overflow = 'hidden';
+  }
+  function closeSeriesDialog() {
+    $('series-dialog').classList.add('hidden');
+    document.body.style.overflow = '';
+  }
+  async function downloadSeriesPdf(id) {
+    const comic = state.comics.find((item) => String(item.id) === String(id));
+    if (!comic) return;
+    try {
+      const { data, error } = await client.from(config.tables.pages).select('*')
+        .eq(col.page.comicId, comic.id).order(col.page.number, { ascending: true });
+      if (error) throw error;
+      if (!data?.length) throw new Error('Este capítulo não tem páginas.');
+      const pages = data.map((page) => {
+        const translation = pageValue(page, 'portuguese', ['texto_ptbr', 'traducao', 'translation']) || '';
+        const structured = window.QIABalloons.isStructured(translation);
+        return {
+          src: pageValue(page, 'image', ['image_url', 'url', 'imagem']),
+          pt: structured ? '' : translation,
+          balloons: window.QIABalloons.parse(translation)
+        };
+      });
+      await createPdf(comicValue(comic, 'title', ['title', 'nome']) || 'Quadrinho', pages);
+    } catch (error) {
+      showToast(`Falha ao baixar PDF: ${error.message}`);
+    }
   }
   async function openComic(id) {
     const comic = state.comics.find((item) => String(item.id) === String(id));
@@ -210,6 +299,8 @@
   $('category-filter').addEventListener('change', renderComics);
   $('close-reader').addEventListener('click', closeReader);
   $('reader').addEventListener('click', (event) => { if (event.target === $('reader')) closeReader(); });
+  $('close-series-dialog').addEventListener('click', closeSeriesDialog);
+  $('series-dialog').addEventListener('click', (event) => { if (event.target === $('series-dialog')) closeSeriesDialog(); });
   $('previous-page').addEventListener('click', () => changePage(-1));
   $('next-page').addEventListener('click', () => changePage(1));
   $('zoom-in').addEventListener('click', () => { state.zoom = Math.min(3, state.zoom + 0.25); renderReader(); });
@@ -221,8 +312,12 @@
     catch (error) { showToast(`Falha ao gerar PDF: ${error.message}`); }
   });
   document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      if (!$('series-dialog').classList.contains('hidden')) closeSeriesDialog();
+      else if (!$('reader').classList.contains('hidden')) closeReader();
+      return;
+    }
     if ($('reader').classList.contains('hidden')) return;
-    if (event.key === 'Escape') closeReader();
     if (event.key === 'ArrowLeft') changePage(-1);
     if (event.key === 'ArrowRight') changePage(1);
     if (event.key === '+' || event.key === '=') { state.zoom = Math.min(3, state.zoom + 0.25); renderReader(); }

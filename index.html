@@ -7,6 +7,7 @@
   <title>Quadrinhos IA — Histórias para descobrir</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="series.css">
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
   <script src="config.js"></script>
@@ -17,8 +18,8 @@
   <header class="site-header">
     <a class="brand" href="./" aria-label="Quadrinhos IA, início"><span class="brand-mark">Q</span><span>Quadrinhos <b>IA</b></span></a>
     <div class="header-tools">
-      <label class="search-box"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Buscar quadrinho..." aria-label="Buscar por título"></label>
-      <select id="category-filter" aria-label="Filtrar por categoria"><option value="">Todas as categorias</option></select>
+      <label class="search-box"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Buscar título ou série..." aria-label="Buscar por título ou série"></label>
+      <select id="category-filter" aria-label="Filtrar por gênero ou categoria"><option value="">Todos os gêneros</option></select>
       <a class="admin-link" href="admin.html">Admin <span aria-hidden="true">↗</span></a>
     </div>
   </header>
@@ -59,6 +60,15 @@
       <button id="next-page" class="page-arrow" aria-label="Próxima página">›</button>
     </div>
     <p class="reader-hint">Use ← → para navegar · clique na página ou use + / − para zoom</p>
+  </section>
+  <section id="series-dialog" class="series-dialog hidden" role="dialog" aria-modal="true" aria-labelledby="series-dialog-title">
+    <div class="series-dialog-panel">
+      <header class="series-dialog-header">
+        <div><p class="eyebrow">SÉRIE / COLEÇÃO</p><h2 id="series-dialog-title"></h2></div>
+        <button id="close-series-dialog" class="icon-button" aria-label="Fechar capítulos">✕</button>
+      </header>
+      <div id="series-dialog-chapters" class="series-dialog-chapters"></div>
+    </div>
   </section>
   <div id="toast" class="toast" role="status"></div>
 </body>

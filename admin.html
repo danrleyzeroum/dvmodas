@@ -7,6 +7,7 @@
   <title>Admin — Quadrinhos IA</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="series.css">
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
   <script src="config.js"></script>
@@ -39,9 +40,17 @@
         <h2>Novo quadrinho</h2>
         <div class="import-row"><label class="grow">Link da página do quadrinho<input id="source-url" type="url" placeholder="https://exemplo.com/capitulo" inputmode="url"></label><button id="scan-page" class="secondary-button align-end">Varrer página</button></div>
         <p id="scan-status" class="message" aria-live="polite"></p>
+        <section id="series-import-panel" class="series-import-panel hidden" aria-label="Capítulos encontrados na série">
+          <div class="section-heading"><div><h3 id="series-import-title">Série encontrada</h3><span id="series-import-count" class="comic-meta"></span></div></div>
+          <div id="series-chapter-list" class="series-chapter-list"></div>
+          <label class="series-auto-translate"><input id="series-auto-translate" type="checkbox"> Traduzir automaticamente com Gemini ao importar</label>
+          <button id="import-series-selected" type="button" class="primary-button">Importar selecionados em lote</button>
+          <p id="series-status" class="message" aria-live="polite"></p>
+        </section>
         <div class="form-grid">
           <label>Título<input id="comic-title" type="text" required></label>
-          <label>Categoria<input id="comic-category" type="text" placeholder="Fantasia, aventura…"></label>
+          <label>Série / Coleção<input id="comic-series" type="text" placeholder="Nome da série"></label>
+          <label>Categoria / Gênero(s)<input id="comic-category" type="text" placeholder="Aventura, fantasia"></label>
           <label class="full-span">Sinopse<textarea id="comic-synopsis" rows="3"></textarea></label>
           <label class="full-span">Capa (URL opcional)<input id="comic-cover" type="url" placeholder="Por padrão, usa a primeira página"></label>
           <label class="full-span">Chave da API do Gemini<input id="gemini-key" type="password" autocomplete="off" placeholder="AIza… ou AQ.…"><small class="field-help">Necessária apenas para “Traduzir com Gemini”. A chave fica salva apenas neste navegador. O OCR gratuito não usa esta chave.</small></label>

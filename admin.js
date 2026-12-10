@@ -1,7 +1,7 @@
 (() => {
   const config = window.QIA_CONFIG;
   const client = window.supabase.createClient(config.supabaseUrl, config.supabaseAnonKey);
-  const state = { pages: [], comics: [], sourceUrl: '' };
+  const state = { pages: [], comics: [], sourceUrl: '', seriesTitle: '', seriesChapters: [] };
   const $ = (id) => document.getElementById(id);
   const comicCols = config.columns.comic;
   const pageCols = config.columns.page;
@@ -92,6 +92,65 @@
     if (!response.ok) throw new Error(data.error || `Resposta ${response.status}`);
     return data;
   }
+  async function extractChapterPages(url, progressId, title) {
+    const result = await requestScrape(url);
+    if (result.type === 'series') throw new Error('Este link ainda aponta para uma série. Abra um capítulo específico.');
+    const pages = [];
+    if (result.pageUrls?.length) {
+      for (let offset = 0; offset < result.pageUrls.length; offset += 3) {
+        const batch = result.pageUrls.slice(offset, offset + 3);
+        status(progressId, `Extraindo páginas ${offset + 1}–${offset + batch.length} de ${result.pageUrls.length}…`);
+        const results = await Promise.all(batch.map(async (pageUrl) => {
+          const response = await fetch(`/api/scrape-page?url=${encodeURIComponent(pageUrl)}`);
+          const data = await response.json();
+          if (!response.ok) throw new Error(data.error || `Resposta ${response.status}`);
+          if (!data.image) throw new Error(`Nenhuma imagem principal em ${pageUrl}`);
+          return { src: data.image, referer: pageUrl, en: '', pt: '', balloons: [], balloonMode: false };
+        }));
+        pages.push(...results);
+      }
+    } else {
+      pages.push(...(result.images || []).map((src) => ({ src, referer: url, en: '', pt: '', balloons: [], balloonMode: false })));
+    }
+    if (!pages.length) throw new Error('Nenhuma página foi encontrada neste capítulo.');
+    return { title: result.title || title || 'Sem título', pages };
+  }
+  function renderSeriesChapters() {
+    const panel = $('series-import-panel');
+    const chapters = state.seriesChapters;
+    panel.classList.toggle('hidden', chapters.length === 0);
+    $('series-import-count').textContent = `${chapters.length} capítulo(s) encontrado(s)`;
+    $('series-chapter-list').innerHTML = chapters.map((chapter, index) => `
+      <article class="series-chapter-row">
+        <label><input type="checkbox" data-series-selected="${index}" ${chapter.selected ? 'checked' : ''}>
+          ${chapter.coverUrl ? `<img loading="lazy" src="${escapeHtml(imageProxyUrl(chapter.coverUrl))}" alt="">` : ''}
+          <span>${escapeHtml(chapter.title)}</span>
+        </label>
+        <button type="button" class="secondary-button" data-series-open="${index}">Abrir capítulo para editar</button>
+      </article>`).join('');
+    $('series-chapter-list').querySelectorAll('[data-series-selected]').forEach((checkbox) => {
+      checkbox.addEventListener('change', () => { chapters[Number(checkbox.dataset.seriesSelected)].selected = checkbox.checked; });
+    });
+    $('series-chapter-list').querySelectorAll('[data-series-open]').forEach((button) => {
+      button.addEventListener('click', () => loadChapterIntoEditor(chapters[Number(button.dataset.seriesOpen)]));
+    });
+  }
+  async function loadChapterIntoEditor(chapter) {
+    status('series-status', `Abrindo ${chapter.title}…`);
+    try {
+      state.sourceUrl = chapter.url;
+      $('source-url').value = chapter.url;
+      const result = await extractChapterPages(chapter.url, 'series-status', chapter.title);
+      $('comic-title').value = chapter.title || result.title;
+      $('comic-cover').value = chapter.coverUrl || result.pages[0].src;
+      state.pages = result.pages;
+      renderPages();
+      status('series-status', `${chapter.title}: ${state.pages.length} página(s) pronta(s) para revisar.`);
+      status('scan-status', '');
+    } catch (error) {
+      status('series-status', `Não foi possível abrir o capítulo: ${error.message}`, true);
+    }
+  }
   $('scan-page').addEventListener('click', async () => {
     const url = $('source-url').value.trim();
     if (!url) { status('scan-status', 'Informe o endereço da página que deseja varrer.', true); return; }
@@ -100,25 +159,21 @@
     try {
       const result = await requestScrape(url);
       state.sourceUrl = url;
-      if (!$('comic-title').value.trim() && result.title) $('comic-title').value = result.title;
-      if (result.pageUrls?.length) {
-        const extracted = [];
-        for (let offset = 0; offset < result.pageUrls.length; offset += 3) {
-          const batch = result.pageUrls.slice(offset, offset + 3);
-          status('scan-status', `Extraindo páginas individuais ${offset + 1}–${offset + batch.length} de ${result.pageUrls.length}…`);
-          const results = await Promise.all(batch.map(async (pageUrl) => {
-            const response = await fetch(`/api/scrape-page?url=${encodeURIComponent(pageUrl)}`);
-            const data = await response.json();
-            if (!response.ok) throw new Error(data.error || `Resposta ${response.status}`);
-            if (!data.image) throw new Error(`Nenhuma imagem principal em ${pageUrl}`);
-            return { src: data.image, referer: pageUrl };
-          }));
-          extracted.push(...results);
-        }
-        state.pages = extracted.map(({ src, referer }) => ({ src, referer, en: '', pt: '', balloons: [], balloonMode: false }));
-      } else {
-        state.pages = (result.images || []).map((src) => ({ src, referer: url, en: '', pt: '', balloons: [], balloonMode: false }));
+      if (result.type === 'series' && Array.isArray(result.chapters)) {
+        state.seriesTitle = result.seriesTitle || result.title || '';
+        state.seriesChapters = result.chapters.map((chapter) => ({ ...chapter, selected: true }));
+        $('comic-series').value = state.seriesTitle;
+        renderSeriesChapters();
+        status('scan-status', `Série encontrada: ${state.seriesChapters.length} capítulo(s). Escolha capítulos para editar ou importar em lote.`);
+        return;
       }
+      if (state.seriesChapters.length && $('comic-series').value.trim() === state.seriesTitle) $('comic-series').value = '';
+      state.seriesTitle = '';
+      state.seriesChapters = [];
+      renderSeriesChapters();
+      if (!$('comic-title').value.trim() && result.title) $('comic-title').value = result.title;
+      const chapter = await extractChapterPages(url, 'scan-status', result.title);
+      state.pages = chapter.pages;
       renderPages();
       status('scan-status', `${state.pages.length} imagem(ns) encontrada(s). Remova capas, logos ou banners antes de publicar.`);
     } catch (error) {
@@ -158,6 +213,7 @@
         <div class="page-controls">
           <button type="button" data-action="up" data-index="${index}" aria-label="Mover para cima" ${index === 0 ? 'disabled' : ''}>↑</button>
           <button type="button" data-action="down" data-index="${index}" aria-label="Mover para baixo" ${index === state.pages.length - 1 ? 'disabled' : ''}>↓</button>
+          <button type="button" data-action="translate" data-index="${index}">Traduzir página</button>
           <button type="button" data-action="remove" data-index="${index}" class="remove-page">Remover</button>
         </div>
       </article>`).join('');
@@ -181,6 +237,9 @@
       const index = Number(button.dataset.index);
       if (button.dataset.action === 'remove') {
         state.pages.splice(index, 1);
+      } else if (button.dataset.action === 'translate') {
+        translateSinglePage(index, button);
+        return;
       } else {
         const target = button.dataset.action === 'up' ? index - 1 : index + 1;
         [state.pages[index], state.pages[target]] = [state.pages[target], state.pages[index]];
@@ -379,18 +438,55 @@
       bitmap.close();
     }
   }
-  async function translateBalloonsWithGemini(page, apiKey) {
-    const response = await fetch('/api/translate-page', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ imageUrl: page.src, apiKey })
-    });
-    let result;
-    try { result = await response.json(); }
-    catch { throw new Error(`Resposta inválida do Gemini (HTTP ${response.status}).`); }
-    if (!response.ok) throw new Error(`${result.error || 'Falha ao traduzir com Gemini.'} (HTTP ${response.status})`);
-    if (!Array.isArray(result.balloons)) throw new Error('Resposta da IA sem lista de balões.');
-    return result.balloons;
+  function wait(milliseconds) {
+    return new Promise((resolve) => setTimeout(resolve, milliseconds));
+  }
+  async function translateBalloonsWithGemini(page, apiKey, pageNumber, pageCount, progressId = 'publish-status') {
+    const retryDelays = [3000, 6000, 10000];
+    for (let retry = 0; ; retry++) {
+      const response = await fetch('/api/translate-page', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ imageUrl: page.src, apiKey })
+      });
+      let payload;
+      try { payload = await response.json(); }
+      catch { /* Non-JSON errors still use the HTTP status below. */ }
+      const result = payload && typeof payload === 'object' ? payload : {};
+      if (!response.ok) {
+        const message = result.error || `Gemini respondeu HTTP ${response.status}.`;
+        if ([429, 503].includes(response.status) && retry < retryDelays.length) {
+          status(progressId, `Página ${pageNumber} de ${pageCount}: servidor ocupado (HTTP ${response.status}), tentando novamente (${retry + 1}/${retryDelays.length})…`);
+          await wait(retryDelays[retry]);
+          continue;
+        }
+        throw new Error(`${message} (HTTP ${response.status})`);
+      }
+      if (!Array.isArray(result.balloons)) throw new Error('Resposta da IA sem lista de balões.');
+      return result.balloons;
+    }
+  }
+  async function translateSinglePage(index, button) {
+    const apiKey = $('gemini-key').value.trim();
+    if (!apiKey) {
+      status('publish-status', 'Informe a chave da API do Gemini para traduzir esta página.', true);
+      return;
+    }
+    const page = state.pages[index];
+    button.disabled = true;
+    try {
+      status('publish-status', `Traduzindo a página ${index + 1} com Gemini…`);
+      const balloons = await translateBalloonsWithGemini(page, apiKey, index + 1, state.pages.length);
+      page.balloons = balloons;
+      page.balloonMode = true;
+      page.pt = JSON.stringify(balloons);
+      renderPages();
+      status('publish-status', `Página ${index + 1} traduzida com Gemini.`);
+    } catch (error) {
+      status('publish-status', `Falha ao traduzir a página ${index + 1}: ${error.message}`, true);
+    } finally {
+      if (button.isConnected) button.disabled = false;
+    }
   }
   $('translate-all').addEventListener('click', async () => {
     const candidates = state.pages.map((page, index) => ({ page, index })).filter(({ page }) => page.en.trim() && !page.pt.trim());
@@ -421,19 +517,31 @@
       status('publish-status', 'Informe a chave da API do Gemini para usar este motor.', true);
       return;
     }
+    const pages = state.pages.map((page, index) => ({ page, index })).filter(({ page }) =>
+      engine !== 'gemini' || !page.balloonMode ||
+      !page.balloons?.some((balloon) => typeof balloon.translated === 'string' && balloon.translated.trim())
+    );
+    const skipped = state.pages.length - pages.length;
+    if (!pages.length) {
+      status('publish-status', 'Todas as páginas já têm balões traduzidos; nada a traduzir.');
+      return;
+    }
     const buttons = [$('translate-balloon-gemini'), $('translate-balloon-ocr')];
+    const pageButtons = [...document.querySelectorAll('[data-action="translate"]')];
     buttons.forEach((button) => { button.disabled = true; });
+    pageButtons.forEach((button) => { button.disabled = true; });
     const failures = [];
     let geminiPages = 0;
     let ocrPages = 0;
     try {
-      for (let index = 0; index < state.pages.length; index++) {
-        const page = state.pages[index];
+      for (let workIndex = 0; workIndex < pages.length; workIndex++) {
+        if (workIndex > 0) await wait(1500);
+        const { page, index } = pages[workIndex];
         try {
           let balloons;
           if (engine === 'gemini') {
             status('publish-status', `Traduzindo balões com Gemini — página ${index + 1} de ${state.pages.length}…`);
-            balloons = await translateBalloonsWithGemini(page, apiKey);
+            balloons = await translateBalloonsWithGemini(page, apiKey, index + 1, state.pages.length);
             geminiPages++;
           } else {
             status('publish-status', `Traduzindo com OCR gratuito — página ${index + 1} de ${state.pages.length}…`);
@@ -451,13 +559,14 @@
       const count = engine === 'gemini' ? geminiPages : ocrPages;
       const label = engine === 'gemini' ? 'Gemini' : 'OCR gratuito';
       if (failures.length) {
-        status('publish-status', `${count ? `${count} página(s) traduzida(s) com ${label}. ` : ''}Falhas: ${failures.join(' | ')}`, true);
+        status('publish-status', `${count ? `${count} página(s) traduzida(s) com ${label}. ` : ''}${skipped ? `${skipped} já traduzida(s) ignorada(s). ` : ''}Falhas: ${failures.join(' | ')}`, true);
       } else {
-        status('publish-status', `${count} página(s) traduzida(s) com ${label}. Revise e edite os textos antes de publicar.`);
+        status('publish-status', `${count} página(s) traduzida(s) com ${label}. ${skipped ? `${skipped} já traduzida(s) ignorada(s). ` : ''}Revise e edite os textos antes de publicar.`);
         toast(`Traduzido com ${label}.`);
       }
     } finally {
       buttons.forEach((button) => { button.disabled = false; });
+      pageButtons.forEach((button) => { if (button.isConnected) button.disabled = false; });
     }
   }
   $('translate-balloon-gemini').addEventListener('click', () => runBalloonTranslation('gemini'));
@@ -502,10 +611,108 @@
     const title = $('comic-title').value.trim() || 'quadrinho';
     pdf.save(`${title.replace(/[\\/:*?"<>|]+/g, '-').trim() || 'quadrinho'}.pdf`);
   }
+  async function publishComicRecord({ title, series, category, synopsis, cover, pages }) {
+    if (!title) throw new Error('Informe o título do quadrinho.');
+    if (!pages.length) throw new Error('Adicione ao menos uma página.');
+    const imageUrls = pages.map((page, index) => {
+      try {
+        const imageUrl = new URL(page.src);
+        if (!['http:', 'https:'].includes(imageUrl.protocol)) throw new Error();
+        return imageUrl.href;
+      } catch { throw new Error(`A URL da página ${index + 1} não é válida.`); }
+    });
+    let coverUrl = null;
+    if (cover) {
+      try { coverUrl = new URL(cover).href; }
+      catch { throw new Error('A URL da capa não é válida.'); }
+      if (!['http:', 'https:'].includes(new URL(coverUrl).protocol)) {
+        throw new Error('A URL da capa deve usar HTTP ou HTTPS.');
+      }
+    }
+
+    const payload = {
+      [comicCols.title]: title,
+      [comicCols.series]: series || null,
+      [comicCols.category]: category || null,
+      [comicCols.synopsis]: synopsis || null,
+      [comicCols.cover]: coverUrl || imageUrls[0]
+    };
+    const { data: comic, error: comicError } = await client.from(config.tables.comics).insert(payload).select('id').single();
+    if (comicError) throw comicError;
+    const rows = pages.map((page, index) => ({
+      [pageCols.comicId]: comic.id,
+      [pageCols.number]: index + 1,
+      [pageCols.image]: imageUrls[index],
+      [pageCols.english]: (page.en || '').trim() || (page.balloonMode ? (page.balloons || []).map((balloon) => balloon.original).filter(Boolean).join('\n') : null),
+      [pageCols.portuguese]: page.balloonMode ? JSON.stringify(page.balloons || []) : (page.pt || '').trim() || null
+    }));
+    const { error: pagesError } = await client.from(config.tables.pages).insert(rows);
+    if (pagesError) {
+      const rollback = await client.from(config.tables.comics).delete().eq('id', comic.id);
+      if (rollback.error) throw new Error(`${pagesError.message}; também falhou a remoção do registro parcial: ${rollback.error.message}`);
+      throw pagesError;
+    }
+    return comic;
+  }
   $('download-local').addEventListener('click', async () => {
     status('publish-status', 'Preparando seu PDF…');
     try { await buildPdf(); status('publish-status', 'PDF baixado no computador.'); }
     catch (error) { status('publish-status', `Não foi possível gerar o PDF: ${error.message}`, true); }
+  });
+
+  $('import-series-selected').addEventListener('click', async () => {
+    const chapters = state.seriesChapters.filter((chapter) => chapter.selected);
+    const autoTranslate = $('series-auto-translate').checked;
+    const apiKey = autoTranslate ? $('gemini-key').value.trim() : '';
+    if (!chapters.length) { status('series-status', 'Marque ao menos um capítulo para importar.', true); return; }
+    if (autoTranslate && !apiKey) {
+      status('series-status', 'Informe a chave Gemini ou desmarque a tradução automática.', true);
+      return;
+    }
+
+    const button = $('import-series-selected');
+    button.disabled = true;
+    const failures = [];
+    let imported = 0;
+    try {
+      for (let chapterIndex = 0; chapterIndex < chapters.length; chapterIndex++) {
+        if (chapterIndex > 0) await wait(1500);
+        const chapter = chapters[chapterIndex];
+        try {
+          status('series-status', `Importando capítulo ${chapterIndex + 1} de ${chapters.length}: ${chapter.title}…`);
+          const result = await extractChapterPages(chapter.url, 'series-status', chapter.title);
+          if (autoTranslate) {
+            for (let pageIndex = 0; pageIndex < result.pages.length; pageIndex++) {
+              if (pageIndex > 0) await wait(1500);
+              status('series-status', `Traduzindo ${chapter.title}: página ${pageIndex + 1} de ${result.pages.length}…`);
+              const page = result.pages[pageIndex];
+              page.balloons = await translateBalloonsWithGemini(page, apiKey, pageIndex + 1, result.pages.length, 'series-status');
+              page.balloonMode = true;
+              page.pt = JSON.stringify(page.balloons);
+            }
+          }
+          await publishComicRecord({
+            title: chapter.title || result.title,
+            series: $('comic-series').value.trim() || state.seriesTitle,
+            category: $('comic-category').value.trim(),
+            synopsis: $('comic-synopsis').value.trim(),
+            cover: chapter.coverUrl || result.pages[0].src,
+            pages: result.pages
+          });
+          chapter.selected = false;
+          imported++;
+        } catch (error) {
+          failures.push(`${chapter.title}: ${error.message}`);
+        }
+      }
+      renderSeriesChapters();
+      try { await loadLibrary(); }
+      catch (error) { failures.push(`Biblioteca: ${error.message}`); }
+      status('series-status', `${imported} capítulo(s) importado(s).${failures.length ? ` Falhas: ${failures.join(' | ')}` : ''}`, failures.length > 0);
+      if (imported) toast(`${imported} capítulo(s) publicado(s) na série.`);
+    } finally {
+      button.disabled = false;
+    }
   });
 
   $('publish-comic').addEventListener('click', async () => {
@@ -513,52 +720,21 @@
     if (!title) { status('publish-status', 'Informe o título do quadrinho.', true); return; }
     if (!state.pages.length) { status('publish-status', 'Adicione ao menos uma página.', true); return; }
     $('publish-comic').disabled = true;
-    let comicId = null;
     try {
       status('publish-status', 'Salvando URLs originais e dados no Supabase…');
-      const imageUrls = state.pages.map((page, index) => {
-        try {
-          const imageUrl = new URL(page.src);
-          if (!['http:', 'https:'].includes(imageUrl.protocol)) throw new Error();
-          return imageUrl.href;
-        } catch { throw new Error(`A URL da página ${index + 1} não é válida.`); }
+      await publishComicRecord({
+        title,
+        series: $('comic-series').value.trim(),
+        category: $('comic-category').value.trim(),
+        synopsis: $('comic-synopsis').value.trim(),
+        cover: $('comic-cover').value.trim() || state.pages[0].src,
+        pages: state.pages
       });
-      const coverInput = $('comic-cover').value.trim();
-      const cover = coverInput || imageUrls[0];
-      if (cover) {
-        let coverUrl;
-        try { coverUrl = new URL(cover); }
-        catch { throw new Error('A URL da capa não é válida.'); }
-        if (!['http:', 'https:'].includes(coverUrl.protocol)) throw new Error('A URL da capa deve usar HTTP ou HTTPS.');
-      }
-      const payload = {
-        [comicCols.title]: title,
-        [comicCols.category]: $('comic-category').value.trim() || null,
-        [comicCols.synopsis]: $('comic-synopsis').value.trim() || null,
-        [comicCols.cover]: cover
-      };
-      status('publish-status', 'Salvando quadrinho e páginas no Supabase…');
-      const { data: comic, error: comicError } = await client.from(config.tables.comics).insert(payload).select('id').single();
-      if (comicError) throw comicError;
-      comicId = comic.id;
-      const rows = state.pages.map((page, index) => ({
-        [pageCols.comicId]: comicId,
-        [pageCols.number]: index + 1,
-        [pageCols.image]: imageUrls[index],
-        [pageCols.english]: page.en.trim() || (page.balloonMode ? page.balloons.map((balloon) => balloon.original).filter(Boolean).join('\n') : null),
-        [pageCols.portuguese]: page.balloonMode ? JSON.stringify(page.balloons) : page.pt.trim() || null
-      }));
-      const { error: pagesError } = await client.from(config.tables.pages).insert(rows);
-      if (pagesError) {
-        const rollback = await client.from(config.tables.comics).delete().eq('id', comicId);
-        if (rollback.error) throw new Error(`${pagesError.message}; também falhou a remoção do registro parcial: ${rollback.error.message}`);
-        throw pagesError;
-      }
       status('publish-status', 'Publicado com sucesso. O quadrinho já está na vitrine.');
       toast('Quadrinho publicado!');
       await loadLibrary();
     } catch (error) {
-      status('publish-status', `Falha ao publicar${comicId ? ` (quadrinho ${comicId})` : ''}: ${error.message}`, true);
+      status('publish-status', `Falha ao publicar: ${error.message}`, true);
     } finally { $('publish-comic').disabled = false; }
   });
   async function loadLibrary() {

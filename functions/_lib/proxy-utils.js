@@ -288,7 +288,58 @@ function parsePage(html, baseUrl) {
     const bestSource = sources.find((item) => !isThumbnail(item.value)) || sources[0];
     addImage(bestSource.value);
   }
-  return { title: decodeHtml(normalizedTitle), images, pageUrls: pageUrls.slice(0, 30) };
+  return { title: decodeHtml(normalizedTitle), images, pageUrls };
+}
+
+function extractSeriesChapters(html, baseUrl) {
+  const base = new URL(baseUrl);
+  base.hash = '';
+  const anchors = html.match(/<a\b[^>]*>[\s\S]*?<\/a\s*>/gi) || [];
+  const chapters = [];
+  const seen = new Set();
+  for (const anchor of anchors) {
+    const openingTag = anchor.match(/^<a\b[^>]*>/i)?.[0];
+    if (!openingTag) continue;
+    const href = attribute(openingTag, 'href');
+    const imageTag = (anchor.match(/<(?:img|source)\b[^>]*>/i) || [])[0];
+    if (!href || !imageTag) continue;
+
+    let chapterUrl;
+    try { chapterUrl = new URL(href, base.href); }
+    catch { continue; }
+    chapterUrl.hash = '';
+    if (chapterUrl.protocol !== 'http:' && chapterUrl.protocol !== 'https:') continue;
+    if (chapterUrl.origin !== base.origin || chapterUrl.href === base.href ||
+        /\.(?:avif|bmp|gif|jpe?g|png|svg|webp)(?:$|[?#])/i.test(chapterUrl.href) || seen.has(chapterUrl.href)) continue;
+
+    const imageAttributes = ['data-src', 'data-original', 'data-lazy-src', 'data-original-src', 'data-url', 'src', 'data-srcset', 'srcset'];
+    let coverSource = '';
+    for (const name of imageAttributes) {
+      const value = attribute(imageTag, name);
+      if (!value) continue;
+      coverSource = name.includes('srcset') ? largestSrcset(value) : value;
+      if (coverSource) break;
+    }
+    if (!coverSource) continue;
+
+    let coverUrl;
+    try { coverUrl = new URL(coverSource.trim(), base.href); }
+    catch { continue; }
+    if (!['http:', 'https:'].includes(coverUrl.protocol)) continue;
+
+    const visibleText = decodeHtml(anchor
+      .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, ' ')
+      .replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, ' ')
+      .replace(/<[^>]*>/g, ' ')
+      .replace(/\s+/g, ' ').trim());
+    const title = visibleText || attribute(openingTag, 'title') || attribute(openingTag, 'aria-label') ||
+      attribute(imageTag, 'alt') || attribute(imageTag, 'title');
+    if (!title || /^(?:cover|image|thumbnail|thumb|read more|ler mais)$/i.test(title)) continue;
+
+    seen.add(chapterUrl.href);
+    chapters.push({ title, url: chapterUrl.href, coverUrl: coverUrl.href });
+  }
+  return chapters;
 }
 
 export async function scrapePage(input) {
@@ -299,7 +350,12 @@ export async function scrapePage(input) {
     throw new ProxyError('O endereço não retornou uma página HTML.', 415);
   }
   const html = await readLimitedText(response, MAX_HTML_BYTES);
-  return parsePage(html, url.href);
+  const parsed = parsePage(html, url.href);
+  const chapters = extractSeriesChapters(html, url.href);
+  if (chapters.length >= 2) {
+    return { ...parsed, type: 'series', seriesTitle: parsed.title, chapters };
+  }
+  return { ...parsed, type: 'chapter' };
 }
 
 export async function scrapeIndividualPage(input) {

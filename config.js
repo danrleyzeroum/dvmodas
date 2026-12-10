@@ -8,6 +8,7 @@ window.QIA_CONFIG = Object.freeze({
   columns: {
     comic: {
       title: 'titulo',
+      series: 'serie',
       category: 'categoria',
       synopsis: 'sinopse',
       cover: 'capa_url'
