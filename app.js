@@ -1,7 +1,7 @@
 (() => {
   const config = window.QIA_CONFIG;
   const client = window.supabase.createClient(config.supabaseUrl, config.supabaseAnonKey);
-  const state = { comics: [], pageCounts: new Map(), seriesGroups: new Map(), current: null, page: 0, zoom: 1, vertical: false, captions: true };
+  const state = { comics: [], series: [], pageCounts: new Map(), seriesGroups: new Map(), current: null, page: 0, zoom: 1, vertical: false, captions: true };
   const $ = (id) => document.getElementById(id);
   const col = config.columns;
   let toastTimer;
@@ -32,6 +32,10 @@
     for (const name of names) if (page[name] != null) return page[name];
     return '';
   }
+  function seriesValue(series, key) {
+    const column = col.series?.[key];
+    return column ? (series?.[column] ?? '') : '';
+  }
   function comicCategories(comic) {
     const value = comicValue(comic, 'category', ['category']);
     return [...new Set((Array.isArray(value) ? value : String(value || '').split(/[,;\n]/))
@@ -39,9 +43,14 @@
   }
 
   async function loadComics() {
-    const { data, error } = await client.from(config.tables.comics).select('*');
-    if (error) throw error;
-    state.comics = (data || []).sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
+    const [comicsResult, seriesResult] = await Promise.all([
+      client.from(config.tables.comics).select('*'),
+      client.from(config.tables.series).select('*').order(col.series.name, { ascending: true })
+    ]);
+    if (comicsResult.error) throw comicsResult.error;
+    if (seriesResult.error) throw seriesResult.error;
+    state.comics = comicsResult.data || [];
+    state.series = seriesResult.data || [];
     const counts = await Promise.all(state.comics.map((comic) =>
       client.from(config.tables.pages).select('*', { count: 'exact', head: true }).eq(col.page.comicId, comic.id)
     ));
@@ -54,40 +63,73 @@
   function renderCategories() {
     const select = $('category-filter');
     const selected = select.value;
-    const categories = [...new Set(state.comics.flatMap(comicCategories))].sort((a, b) => a.localeCompare(b, 'pt-BR'));
+    const seriesCategories = state.series.map((series) => String(seriesValue(series, 'category') || '').split(/[,;\n]/).map((value) => value.trim())).flat();
+    const categories = [...new Set([...state.comics.flatMap(comicCategories), ...seriesCategories].filter(Boolean))]
+      .sort((a, b) => a.localeCompare(b, 'pt-BR'));
     select.innerHTML = '<option value="">Todos os gêneros</option>' + categories.map((cat) => `<option value="${escapeHtml(cat)}">${escapeHtml(cat)}</option>`).join('');
     select.value = categories.includes(selected) ? selected : '';
+  }
+  function seriesKeyForComic(comic) {
+    const id = comicValue(comic, 'seriesId', []);
+    if (id) return `series:${id}`;
+    const name = String(comicValue(comic, 'series', ['serie', 'series']) || '').trim();
+    if (!name) return '';
+    const knownSeries = state.series.find((series) =>
+      String(seriesValue(series, 'name') || '').trim().toLocaleLowerCase('pt-BR') === name.toLocaleLowerCase('pt-BR')
+    );
+    return knownSeries ? `series:${seriesValue(knownSeries, 'id')}` : `legacy:${name.toLocaleLowerCase('pt-BR')}`;
+  }
+  function categoriesForGroup(group) {
+    const seriesCategory = group.series ? String(seriesValue(group.series, 'category') || '').split(/[,;\n]/) : [];
+    return [...new Set([...seriesCategory, ...group.comics.flatMap(comicCategories)].map((value) => String(value).trim()).filter(Boolean))];
+  }
+  function sortEpisodes(comics) {
+    return comics.sort((a, b) => {
+      const aOrder = Number(comicValue(a, 'episodeOrder', []));
+      const bOrder = Number(comicValue(b, 'episodeOrder', []));
+      const validA = Number.isInteger(aOrder) && aOrder > 0;
+      const validB = Number.isInteger(bOrder) && bOrder > 0;
+      if (validA && validB && aOrder !== bOrder) return aOrder - bOrder;
+      if (validA !== validB) return validA ? -1 : 1;
+      return String(comicValue(a, 'title', ['title', 'nome']))
+        .localeCompare(String(comicValue(b, 'title', ['title', 'nome'])), 'pt-BR', { numeric: true, sensitivity: 'base' });
+    });
   }
   function renderComics() {
     const query = $('search').value.trim().toLocaleLowerCase('pt-BR');
     const category = $('category-filter').value;
     const items = [];
     const groups = new Map();
+    for (const series of state.series) {
+      const key = `series:${seriesValue(series, 'id')}`;
+      groups.set(key, { type: 'series', key, title: seriesValue(series, 'name') || 'Série sem nome', series, comics: [] });
+    }
     for (const comic of state.comics) {
       const series = String(comicValue(comic, 'series', ['serie', 'series']) || '').trim();
-      if (!series) {
+      const key = seriesKeyForComic(comic);
+      if (!key) {
         items.push({ type: 'comic', comic });
         continue;
       }
-      const key = series.toLocaleLowerCase('pt-BR');
       if (!groups.has(key)) {
-        const group = { type: 'series', key, title: series, comics: [] };
-        groups.set(key, group);
-        items.push(group);
+        const matched = state.series.find((item) => `series:${seriesValue(item, 'id')}` === key);
+        groups.set(key, { type: 'series', key, title: series || seriesValue(matched, 'name') || 'Série', series: matched || null, comics: [] });
       }
       groups.get(key).comics.push(comic);
     }
     state.seriesGroups = new Map([...groups].map(([key, group]) => {
-      group.comics.sort((a, b) => String(comicValue(a, 'title', ['title', 'nome']))
-        .localeCompare(String(comicValue(b, 'title', ['title', 'nome'])), 'pt-BR', { numeric: true, sensitivity: 'base' }));
+      sortEpisodes(group.comics);
       return [key, group];
     }));
+    items.push(...state.seriesGroups.values());
 
     const visible = items.filter((item) => {
       const comics = item.type === 'series' ? item.comics : [item.comic];
       const matchesQuery = !query || (item.type === 'series' && item.title.toLocaleLowerCase('pt-BR').includes(query)) ||
         comics.some((comic) => String(comicValue(comic, 'title', ['title', 'nome']) || '').toLocaleLowerCase('pt-BR').includes(query));
-      const matchesCategory = !category || comics.some((comic) => comicCategories(comic).includes(category));
+      const matchesCategory = !category || (item.type === 'series'
+        ? categoriesForGroup(item).includes(category)
+        : comicCategories(item.comic).includes(category));
       return matchesQuery && matchesCategory;
     });
     $('comic-count').textContent = `${visible.length} ${visible.length === 1 ? 'item' : 'itens'}`;
@@ -96,15 +138,16 @@
       const isSeries = item.type === 'series';
       const firstComic = isSeries ? item.comics[0] : item.comic;
       const title = isSeries ? item.title : comicValue(firstComic, 'title', ['title', 'nome']) || 'Sem título';
-      const cover = comicValue(firstComic, 'cover', ['cover_url', 'capa']);
-      const categories = [...new Set(item.type === 'series' ? item.comics.flatMap(comicCategories) : comicCategories(firstComic))];
+      const cover = (isSeries && item.series ? seriesValue(item.series, 'cover') : '') ||
+        (firstComic ? comicValue(firstComic, 'cover', ['cover_url', 'capa']) : '');
+      const categories = isSeries ? categoriesForGroup(item) : comicCategories(firstComic);
       const categoryTags = categories.length ? `<span class="comic-tag">${escapeHtml(categories.slice(0, 2).join(' · '))}</span>` : '';
-      const pageCount = Number(firstComic.total_paginas ?? firstComic.page_count ?? state.pageCounts.get(String(firstComic.id)) ?? 0);
-      const itemCount = isSeries ? `${item.comics.length} capítulos` : (pageCount ? `${pageCount} páginas` : 'Abrir para ler');
+      const pageCount = firstComic ? Number(firstComic.total_paginas ?? firstComic.page_count ?? state.pageCounts.get(String(firstComic.id)) ?? 0) : 0;
+      const itemCount = isSeries ? `${item.comics.length} episódios` : (pageCount ? `${pageCount} páginas` : 'Abrir para ler');
       const identity = isSeries ? `data-series-key="${escapeHtml(item.key)}"` : `data-comic-id="${escapeHtml(firstComic.id)}"`;
       const label = isSeries ? `Abrir série ${title}` : `Ler ${title}`;
       return `<article class="comic-card" tabindex="0" role="button" ${identity} aria-label="${escapeHtml(label)}">
-        <div class="comic-cover">${cover ? `<img loading="lazy" src="${escapeHtml(imageProxyUrl(cover))}" alt="Capa de ${escapeHtml(title)}" onerror="this.remove()">` : '<div class="cover-fallback" aria-hidden="true">✦</div>'}${categoryTags}${isSeries ? `<span class="series-count-badge">${item.comics.length} capítulos</span>` : ''}</div>
+        <div class="comic-cover">${cover ? `<img loading="lazy" src="${escapeHtml(imageProxyUrl(cover))}" alt="Capa de ${escapeHtml(title)}" onerror="this.remove()">` : '<div class="cover-fallback" aria-hidden="true">✦</div>'}${categoryTags}${isSeries ? `<span class="series-count-badge">${item.comics.length} episódios</span>` : ''}</div>
         <h3 title="${escapeHtml(title)}">${escapeHtml(title)}</h3><span class="comic-meta">${itemCount}</span>
       </article>`;
     }).join('');
@@ -122,13 +165,14 @@
       const title = comicValue(comic, 'title', ['title', 'nome']) || 'Sem título';
       const cover = comicValue(comic, 'cover', ['cover_url', 'capa']);
       const categories = comicCategories(comic).join(', ');
+      const order = comicValue(comic, 'episodeOrder', []);
       return `<article class="series-issue">
         ${cover ? `<img loading="lazy" src="${escapeHtml(imageProxyUrl(cover))}" alt="">` : '<div class="series-issue-cover">✦</div>'}
-        <div class="series-issue-info"><strong>${escapeHtml(title)}</strong>${categories ? `<span>${escapeHtml(categories)}</span>` : ''}</div>
+        <div class="series-issue-info"><strong>${escapeHtml(title)}</strong>${order ? `<span class="series-issue-order">Episódio ${escapeHtml(order)}</span>` : ''}${categories ? `<span>${escapeHtml(categories)}</span>` : ''}</div>
         <button type="button" class="secondary-button" data-series-read="${escapeHtml(comic.id)}">Ler</button>
         <button type="button" class="secondary-button" data-series-pdf="${escapeHtml(comic.id)}">PDF</button>
       </article>`;
-    }).join('');
+    }).join('') || '<p class="message">Esta série ainda não tem episódios cadastrados.</p>';
     $('series-dialog-chapters').querySelectorAll('[data-series-read]').forEach((button) => {
       button.addEventListener('click', () => {
         closeSeriesDialog();
@@ -144,6 +188,13 @@
   function closeSeriesDialog() {
     $('series-dialog').classList.add('hidden');
     document.body.style.overflow = '';
+  }
+  function nextComicInSeries(comic) {
+    const key = seriesKeyForComic(comic);
+    const group = state.seriesGroups.get(key);
+    if (!group) return null;
+    const currentIndex = group.comics.findIndex((item) => String(item.id) === String(comic.id));
+    return currentIndex >= 0 ? group.comics[currentIndex + 1] || null : null;
   }
   async function downloadSeriesPdf(id) {
     const comic = state.comics.find((item) => String(item.id) === String(id));
@@ -173,9 +224,12 @@
     const { data, error } = await client.from(config.tables.pages).select('*').eq(col.page.comicId, comic.id).order(col.page.number, { ascending: true });
     if (error) { showToast(`Não foi possível carregar as páginas: ${error.message}`); return; }
     if (!data || !data.length) { showToast('Este quadrinho ainda não tem páginas publicadas.'); return; }
+    const nextComic = nextComicInSeries(comic);
     state.current = {
       id: comic.id,
       title: comicValue(comic, 'title', ['title', 'nome']) || 'Quadrinho',
+      nextComicId: nextComic?.id || null,
+      nextComicTitle: nextComic ? comicValue(nextComic, 'title', ['title', 'nome']) : '',
       pages: data.map((page) => {
         const translation = pageValue(page, 'portuguese', ['texto_ptbr', 'traducao', 'translation']) || '';
         const balloonData = window.QIABalloons.isStructured(translation);
@@ -189,6 +243,7 @@
     };
     state.page = 0;
     state.zoom = 1;
+    $('reader-pages').scrollTop = 0;
     $('reader').classList.remove('hidden');
     document.body.style.overflow = 'hidden';
     renderReader();
@@ -223,6 +278,18 @@
       img.addEventListener('load', () => fitBalloonText(img.closest('.page-image-wrap')));
       if (img.complete) fitBalloonText(img.closest('.page-image-wrap'));
     });
+    updateNextEpisodeVisibility();
+  }
+  function updateNextEpisodeVisibility() {
+    const button = $('next-episode');
+    const current = state.current;
+    const pages = current?.pages || [];
+    let atEnd = state.page >= pages.length - 1;
+    if (state.vertical) {
+      const container = $('reader-pages');
+      atEnd = container.scrollTop + container.clientHeight >= container.scrollHeight - 24;
+    }
+    button.classList.toggle('hidden', !current?.nextComicId || !atEnd);
   }
   function fitBalloonText(wrapper) {
     if (!wrapper) return;
@@ -326,6 +393,11 @@
   $('series-dialog').addEventListener('click', (event) => { if (event.target === $('series-dialog')) closeSeriesDialog(); });
   $('previous-page').addEventListener('click', () => changePage(-1));
   $('next-page').addEventListener('click', () => changePage(1));
+  $('reader-pages').addEventListener('scroll', updateNextEpisodeVisibility, { passive: true });
+  $('next-episode').addEventListener('click', () => {
+    const nextId = state.current?.nextComicId;
+    if (nextId) openComic(nextId);
+  });
   $('zoom-in').addEventListener('click', () => { state.zoom = Math.min(3, state.zoom + 0.25); renderReader(); });
   $('zoom-out').addEventListener('click', () => { state.zoom = Math.max(0.5, state.zoom - 0.25); renderReader(); });
   $('reader-mode').addEventListener('click', () => { state.vertical = !state.vertical; renderReader(); });

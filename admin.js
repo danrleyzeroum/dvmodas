@@ -1,10 +1,16 @@
 (() => {
   const config = window.QIA_CONFIG;
   const client = window.supabase.createClient(config.supabaseUrl, config.supabaseAnonKey);
-  const state = { pages: [], comics: [], sourceUrl: '', seriesTitle: '', seriesChapters: [], activeSeriesChapter: null };
+  const state = {
+    pages: [], comics: [], series: [], libraryGroups: [],
+    sourceUrl: '', seriesTitle: '', seriesChapters: [], activeSeriesChapter: null,
+    editingSeriesId: null, editingComicId: null, originalEditSeriesId: '', autoEpisodeTitle: '',
+    seriesChangeToken: 0, editSeriesChangeToken: 0, returnToImportAfterSeriesSave: false
+  };
   const $ = (id) => document.getElementById(id);
   const comicCols = config.columns.comic;
   const pageCols = config.columns.page;
+  const seriesCols = config.columns.series;
   const GEMINI_KEY_STORAGE = 'qia-gemini-api-key';
   let toastTimer;
 
@@ -71,7 +77,13 @@
     $('preview-modal-image').alt = 'Não foi possível carregar a imagem ampliada.';
   });
   document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') closePreview();
+    if (event.key === 'Escape') {
+      closePreview();
+      closeComicEdit();
+    }
+  });
+  $('comic-edit-modal').addEventListener('click', (event) => {
+    if (event.target === $('comic-edit-modal')) closeComicEdit();
   });
   $('sign-out').addEventListener('click', async () => {
     const { error } = await client.auth.signOut();
@@ -80,12 +92,284 @@
   });
   client.auth.onAuthStateChange((_event, session) => setLoggedIn(session));
 
+  function activateAdminTab(name) {
+    document.querySelectorAll('.tab').forEach((tab) => tab.classList.toggle('active', tab.dataset.tab === name));
+    ['import', 'library', 'series'].forEach((tabName) => {
+      $(`tab-${tabName}`).classList.toggle('hidden', tabName !== name);
+    });
+    if (name === 'library' || name === 'series') {
+      loadLibrary().catch((error) => status(name === 'series' ? 'series-admin-status' : 'library-status', error.message, true));
+    }
+  }
   document.querySelectorAll('.tab').forEach((tab) => tab.addEventListener('click', () => {
-    document.querySelectorAll('.tab').forEach((item) => item.classList.toggle('active', item === tab));
-    $('tab-import').classList.toggle('hidden', tab.dataset.tab !== 'import');
-    $('tab-library').classList.toggle('hidden', tab.dataset.tab !== 'library');
-    if (tab.dataset.tab === 'library') loadLibrary().catch((error) => status('library-status', error.message, true));
+    activateAdminTab(tab.dataset.tab);
   }));
+  function getSeriesById(id) {
+    return state.series.find((series) => String(series[seriesCols.id]) === String(id));
+  }
+  function renderSeriesSelect(id, selectedId) {
+    const select = $(id);
+    const selected = selectedId === undefined ? select.value : String(selectedId || '');
+    select.innerHTML = `<option value="">Nenhuma (Quadrinho avulso)</option>${state.series.map((series) =>
+      `<option value="${escapeHtml(series[seriesCols.id])}">${escapeHtml(series[seriesCols.name])}</option>`
+    ).join('')}`;
+    select.value = state.series.some((series) => String(series[seriesCols.id]) === selected) ? selected : '';
+  }
+  async function getNextEpisodeOrder(seriesId) {
+    if (!seriesId) return 1;
+    const { data, error } = await client.from(config.tables.comics)
+      .select(comicCols.episodeOrder).eq(comicCols.seriesId, seriesId);
+    if (error) throw error;
+    const highest = (data || []).reduce((maximum, comic) => {
+      const order = Number(comic[comicCols.episodeOrder]);
+      return Number.isInteger(order) && order > maximum ? order : maximum;
+    }, 0);
+    return highest + 1;
+  }
+  async function findOrCreateSeries(name, category = '', synopsis = '', cover = '') {
+    const cleanName = String(name || '').trim();
+    if (!cleanName) throw new Error('Informe o nome da série para importar os episódios.');
+    const normalized = cleanName.toLocaleLowerCase('pt-BR');
+    let series = state.series.find((item) =>
+      String(item[seriesCols.name] || '').trim().toLocaleLowerCase('pt-BR') === normalized
+    );
+    if (!series) {
+      const { data, error } = await client.from(config.tables.series).select('*')
+        .eq(seriesCols.name, cleanName).limit(1);
+      if (error) throw error;
+      series = data?.[0];
+    }
+    if (!series) {
+      const payload = {
+        [seriesCols.name]: cleanName,
+        [seriesCols.category]: String(category || '').trim() || null,
+        [seriesCols.synopsis]: String(synopsis || '').trim() || null,
+        [seriesCols.cover]: String(cover || '').trim() || null
+      };
+      const { data, error } = await client.from(config.tables.series).insert(payload).select('*').single();
+      if (error) throw error;
+      series = data;
+    }
+    if (!state.series.some((item) => String(item[seriesCols.id]) === String(series[seriesCols.id]))) {
+      state.series.push(series);
+    }
+    renderSeriesSelect('comic-series', series[seriesCols.id]);
+    renderSeriesSelect('edit-comic-series');
+    renderSeriesManagement();
+    return series;
+  }
+  function clearSeriesForm() {
+    state.editingSeriesId = null;
+    $('series-form').reset();
+    $('save-series').textContent = 'Cadastrar série';
+  }
+  function renderSeriesManagement() {
+    $('admin-series-list').innerHTML = state.series.map((series) => {
+      const id = series[seriesCols.id];
+      const name = String(series[seriesCols.name] || '').trim().toLocaleLowerCase('pt-BR');
+      const count = state.comics.filter((comic) =>
+        String(comic[comicCols.seriesId] || '') === String(id) ||
+        (!comic[comicCols.seriesId] && String(comic[comicCols.series] || '').trim().toLocaleLowerCase('pt-BR') === name)
+      ).length;
+      return `<article class="admin-series-item">
+        <div><strong>${escapeHtml(series[seriesCols.name])}</strong><span>${escapeHtml(series[seriesCols.category] || '')} · ${count} episódio(s)</span></div>
+        <div class="admin-series-actions"><button type="button" data-edit-series="${escapeHtml(id)}">Editar</button><button type="button" class="delete-series" data-delete-series="${escapeHtml(id)}">Excluir série</button></div>
+      </article>`;
+    }).join('') || '<p class="message">Ainda não há séries cadastradas.</p>';
+    $('admin-series-list').querySelectorAll('[data-edit-series]').forEach((button) => {
+      button.addEventListener('click', () => {
+        const series = getSeriesById(button.dataset.editSeries);
+        if (!series) return;
+        state.editingSeriesId = series[seriesCols.id];
+        $('series-name').value = series[seriesCols.name] || '';
+        $('series-category').value = series[seriesCols.category] || '';
+        $('series-synopsis').value = series[seriesCols.synopsis] || '';
+        $('series-cover').value = series[seriesCols.cover] || '';
+        $('save-series').textContent = 'Salvar alterações';
+        $('series-name').focus();
+      });
+    });
+    $('admin-series-list').querySelectorAll('[data-delete-series]').forEach((button) => {
+      button.addEventListener('click', () => deleteSeries(button.dataset.deleteSeries));
+    });
+  }
+  $('comic-series').addEventListener('change', async () => {
+    const seriesId = $('comic-series').value;
+    const requestToken = ++state.seriesChangeToken;
+    const previousSuggestion = state.autoEpisodeTitle;
+    state.autoEpisodeTitle = '';
+    if (!seriesId) {
+      $('episode-order').value = '';
+      if ($('comic-title').value === previousSuggestion) $('comic-title').value = '';
+      return;
+    }
+    const series = getSeriesById(seriesId);
+    if (!series) return;
+    if (!$('comic-category').value.trim()) $('comic-category').value = series[seriesCols.category] || '';
+    try {
+      const nextOrder = await getNextEpisodeOrder(seriesId);
+      if (requestToken !== state.seriesChangeToken || $('comic-series').value !== seriesId) return;
+      $('episode-order').value = String(nextOrder);
+      state.autoEpisodeTitle = `Episódio ${nextOrder}`;
+      $('comic-title').value = state.autoEpisodeTitle;
+    } catch (error) {
+      status('publish-status', `Não foi possível calcular o próximo episódio: ${error.message}`, true);
+    }
+  });
+  $('edit-comic-series').addEventListener('change', async () => {
+    const seriesId = $('edit-comic-series').value;
+    const requestToken = ++state.editSeriesChangeToken;
+    if (!seriesId) { $('edit-comic-order').value = ''; return; }
+    if (String(seriesId) === String(state.originalEditSeriesId)) return;
+    try {
+      const nextOrder = await getNextEpisodeOrder(seriesId);
+      if (requestToken === state.editSeriesChangeToken && $('edit-comic-series').value === seriesId) {
+        $('edit-comic-order').value = String(nextOrder);
+      }
+    }
+    catch (error) { status('comic-edit-status', error.message, true); }
+  });
+  $('comic-title').addEventListener('input', () => {
+    if ($('comic-title').value !== state.autoEpisodeTitle) state.autoEpisodeTitle = '';
+  });
+  $('new-series-shortcut').addEventListener('click', () => {
+    clearSeriesForm();
+    $('series-name').value = state.seriesTitle || '';
+    $('series-category').value = $('comic-category').value;
+    $('series-synopsis').value = $('comic-synopsis').value;
+    state.returnToImportAfterSeriesSave = true;
+    activateAdminTab('series');
+    $('series-name').focus();
+  });
+  $('series-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const name = $('series-name').value.trim();
+    if (!name) { status('series-admin-status', 'Informe o nome da série.', true); return; }
+    const editingExistingSeries = Boolean(state.editingSeriesId);
+    const payload = {
+      [seriesCols.name]: name,
+      [seriesCols.category]: $('series-category').value.trim() || null,
+      [seriesCols.synopsis]: $('series-synopsis').value.trim() || null,
+      [seriesCols.cover]: $('series-cover').value.trim() || null
+    };
+    const submit = $('save-series');
+    submit.disabled = true;
+    try {
+      let saved;
+      if (state.editingSeriesId) {
+        const previous = getSeriesById(state.editingSeriesId);
+        const { data, error } = await client.from(config.tables.series).update(payload)
+          .eq(seriesCols.id, state.editingSeriesId).select('*').single();
+        if (error) throw error;
+        saved = data;
+        if (previous && previous[seriesCols.name] !== name) {
+          const { error: comicError } = await client.from(config.tables.comics)
+            .update({ [comicCols.series]: name }).eq(comicCols.seriesId, state.editingSeriesId);
+          if (comicError) throw new Error(`Série atualizada, mas não foi possível sincronizar o nome nos episódios: ${comicError.message}`);
+          const { error: legacyError } = await client.from(config.tables.comics)
+            .update({ [comicCols.seriesId]: state.editingSeriesId, [comicCols.series]: name })
+            .is(comicCols.seriesId, null).eq(comicCols.series, previous[seriesCols.name]);
+          if (legacyError) throw new Error(`Nome salvo, mas não foi possível vincular episódios antigos: ${legacyError.message}`);
+        }
+      } else {
+        const { data, error } = await client.from(config.tables.series).insert(payload).select('*').single();
+        if (error) throw error;
+        saved = data;
+      }
+      clearSeriesForm();
+      await loadLibrary();
+      if (!editingExistingSeries) renderSeriesSelect('comic-series', saved[seriesCols.id]);
+      if (state.returnToImportAfterSeriesSave) {
+        state.returnToImportAfterSeriesSave = false;
+        activateAdminTab('import');
+        $('comic-series').dispatchEvent(new Event('change'));
+      }
+      status('series-admin-status', 'Série salva.');
+      toast('Série salva.');
+    } catch (error) {
+      status('series-admin-status', `Não foi possível salvar a série: ${error.message}`, true);
+    } finally { submit.disabled = false; }
+  });
+  $('cancel-series-edit').addEventListener('click', () => {
+    state.returnToImportAfterSeriesSave = false;
+    clearSeriesForm();
+  });
+  async function deleteSeries(id) {
+    const series = getSeriesById(id);
+    if (!series || !window.confirm(`Excluir a série “${series[seriesCols.name]}”? Os quadrinhos serão mantidos como avulsos.`)) return;
+    try {
+      const { error: unlinkError } = await client.from(config.tables.comics).update({
+        [comicCols.seriesId]: null,
+        [comicCols.series]: null,
+        [comicCols.episodeOrder]: null
+      }).eq(comicCols.seriesId, id);
+      if (unlinkError) throw unlinkError;
+      const { error: legacyError } = await client.from(config.tables.comics).update({
+        [comicCols.series]: null,
+        [comicCols.episodeOrder]: null
+      }).is(comicCols.seriesId, null).eq(comicCols.series, series[seriesCols.name]);
+      if (legacyError) throw legacyError;
+      const { error } = await client.from(config.tables.series).delete().eq(seriesCols.id, id);
+      if (error) throw error;
+      if (String(state.editingSeriesId) === String(id)) clearSeriesForm();
+      await loadLibrary();
+      status('series-admin-status', 'Série excluída; os quadrinhos foram mantidos e desvinculados.');
+    } catch (error) {
+      status('series-admin-status', `Não foi possível excluir a série: ${error.message}`, true);
+    }
+  }
+  $('comic-edit-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const seriesId = $('edit-comic-series').value;
+    const series = getSeriesById(seriesId);
+    let order = null;
+    if (seriesId) {
+      const orderValue = $('edit-comic-order').value.trim();
+      order = Number(orderValue);
+      if (orderValue && (!Number.isInteger(order) || order < 1)) {
+        status('comic-edit-status', 'O número do episódio deve ser um inteiro maior que zero.', true);
+        return;
+      }
+      if (!orderValue) {
+        try { order = await getNextEpisodeOrder(seriesId); }
+        catch (error) { status('comic-edit-status', error.message, true); return; }
+      }
+    }
+    const payload = {
+      [comicCols.title]: $('edit-comic-title').value.trim(),
+      [comicCols.seriesId]: series?.[seriesCols.id] || null,
+      [comicCols.series]: series?.[seriesCols.name] || null,
+      [comicCols.episodeOrder]: order
+    };
+    if (!payload[comicCols.title]) { status('comic-edit-status', 'Informe um título.', true); return; }
+    try {
+      const { error } = await client.from(config.tables.comics).update(payload).eq('id', state.editingComicId);
+      if (error) throw error;
+      closeComicEdit();
+      await loadLibrary();
+      toast('Episódio atualizado.');
+    } catch (error) {
+      status('comic-edit-status', `Não foi possível salvar as alterações: ${error.message}`, true);
+    }
+  });
+  function openComicEdit(id) {
+    const comic = state.comics.find((item) => String(item.id) === String(id));
+    if (!comic) return;
+    state.editingComicId = comic.id;
+    state.originalEditSeriesId = String(comic[comicCols.seriesId] || '');
+    $('edit-comic-title').value = comic[comicCols.title] || '';
+    $('edit-comic-order').value = comic[comicCols.episodeOrder] ?? '';
+    renderSeriesSelect('edit-comic-series', state.originalEditSeriesId);
+    $('comic-edit-status').textContent = '';
+    $('comic-edit-modal').classList.remove('hidden');
+  }
+  function closeComicEdit() {
+    $('comic-edit-modal').classList.add('hidden');
+    state.editingComicId = null;
+  }
+  $('close-comic-edit').addEventListener('click', closeComicEdit);
+  $('cancel-comic-edit').addEventListener('click', closeComicEdit);
+  $('new-series-shortcut').setAttribute('aria-label', 'Ir para o cadastro de uma nova série');
   async function requestScrape(url, mode = 'chapter') {
     const response = await fetch(`/api/scrape?url=${encodeURIComponent(url)}&mode=${encodeURIComponent(mode)}`);
     const data = await response.json();
@@ -243,13 +527,18 @@
           };
         });
         state.activeSeriesChapter = null;
-        $('comic-series').value = state.seriesTitle;
+        const matchingSeries = state.series.find((series) =>
+          String(series[seriesCols.name] || '').trim().toLocaleLowerCase('pt-BR') === state.seriesTitle.toLocaleLowerCase('pt-BR')
+        );
+        $('comic-series').value = matchingSeries ? String(matchingSeries[seriesCols.id]) : '';
+        if (matchingSeries && !$('comic-category').value.trim()) {
+          $('comic-category').value = matchingSeries[seriesCols.category] || '';
+        }
         renderSeriesChapters();
         status('scan-status', `Série encontrada: ${state.seriesChapters.length} capítulo(s). Escolha capítulos para editar ou importar em lote.`);
         return;
       }
       saveActiveChapterDraft();
-      if (state.seriesChapters.length && $('comic-series').value.trim() === state.seriesTitle) $('comic-series').value = '';
       state.seriesTitle = '';
       state.seriesChapters = [];
       state.activeSeriesChapter = null;
@@ -707,7 +996,7 @@
     const title = $('comic-title').value.trim() || 'quadrinho';
     pdf.save(`${title.replace(/[\\/:*?"<>|]+/g, '-').trim() || 'quadrinho'}.pdf`);
   }
-  async function publishComicRecord({ title, series, category, synopsis, cover, pages }) {
+  async function publishComicRecord({ title, seriesId, seriesName, episodeOrder, category, synopsis, cover, pages }) {
     if (!title) throw new Error('Informe o título do quadrinho.');
     if (!pages.length) throw new Error('Adicione ao menos uma página.');
     const imageUrls = pages.map((page, index) => {
@@ -728,7 +1017,9 @@
 
     const payload = {
       [comicCols.title]: title,
-      [comicCols.series]: series || null,
+      [comicCols.seriesId]: seriesId || null,
+      [comicCols.series]: seriesName || null,
+      [comicCols.episodeOrder]: seriesId ? episodeOrder : null,
       [comicCols.category]: category || null,
       [comicCols.synopsis]: synopsis || null,
       [comicCols.cover]: coverUrl || imageUrls[0]
@@ -774,6 +1065,21 @@
     const failures = [];
     let imported = 0;
     try {
+      const selectedSeries = getSeriesById($('comic-series').value);
+      const requestedSeriesName = state.seriesTitle || selectedSeries?.[seriesCols.name];
+      const firstCover = chapters[0]?.coverUrl || '';
+      const chapterImportSeries = await findOrCreateSeries(
+        requestedSeriesName,
+        $('comic-category').value,
+        $('comic-synopsis').value,
+        firstCover
+      );
+      $('comic-series').value = String(chapterImportSeries[seriesCols.id]);
+      if (!$('comic-category').value.trim()) {
+        $('comic-category').value = chapterImportSeries[seriesCols.category] || '';
+      }
+      let nextEpisodeOrder = await getNextEpisodeOrder(chapterImportSeries[seriesCols.id]);
+      $('episode-order').value = String(nextEpisodeOrder);
       for (let chapterIndex = 0; chapterIndex < chapters.length; chapterIndex++) {
         if (chapterIndex > 0) await wait(1500);
         const chapter = chapters[chapterIndex];
@@ -798,14 +1104,17 @@
           }
           await publishComicRecord({
             title: chapter.title || draft.title,
-            series: $('comic-series').value.trim() || state.seriesTitle,
-            category: $('comic-category').value.trim(),
+            seriesId: chapterImportSeries[seriesCols.id],
+            seriesName: chapterImportSeries[seriesCols.name],
+            episodeOrder: nextEpisodeOrder,
+            category: $('comic-category').value.trim() || chapterImportSeries[seriesCols.category],
             synopsis: chapter.sinopse || '',
             cover: chapter.coverUrl || pages[0]?.src,
             pages
           });
           chapter.selected = false;
           imported++;
+          nextEpisodeOrder++;
         } catch (error) {
           failures.push(`${chapter.title}: ${error.message}`);
         }
@@ -813,6 +1122,11 @@
       renderSeriesChapters();
       try { await loadLibrary(); }
       catch (error) { failures.push(`Biblioteca: ${error.message}`); }
+    } catch (error) {
+      failures.push(`Série: ${error.message}`);
+    }
+    try {
+      renderSeriesChapters();
       status('series-status', `${imported} capítulo(s) importado(s).${failures.length ? ` Falhas: ${failures.join(' | ')}` : ''}`, failures.length > 0);
       if (imported) toast(`${imported} capítulo(s) publicado(s) na série.`);
     } finally {
@@ -829,9 +1143,23 @@
     $('publish-comic').disabled = true;
     try {
       status('publish-status', 'Salvando URLs originais e dados no Supabase…');
+      const selectedSeries = getSeriesById($('comic-series').value);
+      let episodeOrder = null;
+      if (selectedSeries) {
+        const orderValue = $('episode-order').value.trim();
+        episodeOrder = Number(orderValue);
+        if (orderValue && (!Number.isInteger(episodeOrder) || episodeOrder < 1)) {
+          throw new Error('O número do episódio deve ser um inteiro maior que zero.');
+        }
+        if (!orderValue) {
+          episodeOrder = await getNextEpisodeOrder(selectedSeries[seriesCols.id]);
+        }
+      }
       await publishComicRecord({
         title,
-        series: $('comic-series').value.trim(),
+        seriesId: selectedSeries?.[seriesCols.id] || null,
+        seriesName: selectedSeries?.[seriesCols.name] || null,
+        episodeOrder,
         category: $('comic-category').value.trim(),
         synopsis: $('comic-synopsis').value.trim(),
         cover: $('comic-cover').value.trim() || state.pages[0].src,
@@ -844,20 +1172,126 @@
       status('publish-status', `Falha ao publicar: ${error.message}`, true);
     } finally { $('publish-comic').disabled = false; }
   });
-  async function loadLibrary() {
-    status('library-status', 'Carregando…');
-    const { data, error } = await client.from(config.tables.comics).select('*');
-    if (error) throw error;
-    state.comics = (data || []).sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
-    $('admin-library').innerHTML = state.comics.map((comic) => {
-      const title = comic[comicCols.title] || comic.title || comic.nome || 'Sem título';
-      const cover = comic[comicCols.cover] || comic.cover_url || comic.capa || '';
-      return `<article class="admin-comic"><img loading="lazy" src="${escapeHtml(imageProxyUrl(cover))}" alt="" onerror="this.remove()"><div class="admin-comic-info"><strong>${escapeHtml(title)}</strong><span>${escapeHtml(comic[comicCols.category] || comic.category || '')}</span></div><button data-read="${escapeHtml(comic.id)}">Abrir no leitor</button><button data-pdf="${escapeHtml(comic.id)}">Baixar PDF</button><button class="delete-comic" data-delete="${escapeHtml(comic.id)}">Excluir</button></article>`;
-    }).join('') || '<p class="message">Ainda não há quadrinhos publicados.</p>';
-    $('admin-library').querySelectorAll('[data-read]').forEach((button) => button.addEventListener('click', () => { window.location.href = `./#comic-${encodeURIComponent(button.dataset.read)}`; }));
+  function adminSeriesGroups() {
+    const groups = new Map();
+    const ensureGroup = (key, series, name) => {
+      if (!groups.has(key)) groups.set(key, { key, series, name, comics: [] });
+      return groups.get(key);
+    };
+    for (const series of state.series) {
+      const id = series[seriesCols.id];
+      ensureGroup(`series:${id}`, series, series[seriesCols.name] || 'Série sem nome');
+    }
+    for (const comic of state.comics) {
+      const name = String(comic[comicCols.series] || '').trim();
+      let seriesId = comic[comicCols.seriesId];
+      if (!seriesId && name) {
+        const match = state.series.find((series) =>
+          String(series[seriesCols.name] || '').trim().toLocaleLowerCase('pt-BR') === name.toLocaleLowerCase('pt-BR')
+        );
+        if (match) seriesId = match[seriesCols.id];
+      }
+      if (seriesId) {
+        const series = getSeriesById(seriesId);
+        ensureGroup(`series:${seriesId}`, series, series?.[seriesCols.name] || name || `Série ${seriesId}`).comics.push(comic);
+      } else if (name) {
+        ensureGroup(`legacy:${name.toLocaleLowerCase('pt-BR')}`, null, name).comics.push(comic);
+      } else {
+        ensureGroup('unassigned', null, 'Avulsos').comics.push(comic);
+      }
+    }
+    const groupsList = [...groups.values()];
+    const episodeOrder = (comic) => {
+      const value = Number(comic[comicCols.episodeOrder]);
+      return Number.isInteger(value) && value > 0 ? value : Number.POSITIVE_INFINITY;
+    };
+    groupsList.forEach((group) => group.comics.sort((a, b) =>
+      episodeOrder(a) - episodeOrder(b) ||
+      String(a[comicCols.title] || '').localeCompare(String(b[comicCols.title] || ''), 'pt-BR', { numeric: true, sensitivity: 'base' })
+    ));
+    groupsList.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base' }));
+    return groupsList;
+  }
+  function renderAdminLibrary() {
+    state.libraryGroups = adminSeriesGroups();
+    $('admin-library').innerHTML = state.libraryGroups.map((group, groupIndex) => `
+      <section class="admin-library-group">
+        <header class="admin-library-heading">
+          <div><strong>${escapeHtml(group.name)}</strong><span>${group.comics.length} ${group.comics.length === 1 ? 'episódio' : 'episódios'}</span></div>
+          ${group.key !== 'unassigned' && group.comics.length ? `<button type="button" data-standardize="${groupIndex}">Padronizar nomes (Episódio 1, 2, 3...)</button>` : ''}
+        </header>
+        ${group.comics.map((comic) => {
+          const title = comic[comicCols.title] || comic.title || comic.nome || 'Sem título';
+          const cover = comic[comicCols.cover] || comic.cover_url || comic.capa || '';
+          const order = comic[comicCols.episodeOrder];
+          const category = comic[comicCols.category] || comic.category || '';
+          return `<article class="admin-comic">
+            ${cover ? `<img loading="lazy" src="${escapeHtml(imageProxyUrl(cover))}" alt="" onerror="this.remove()">` : ''}
+            <div class="admin-comic-info"><strong>${escapeHtml(title)}</strong><span>${order ? `Episódio ${escapeHtml(order)} · ` : ''}${escapeHtml(category)}</span></div>
+            <button type="button" data-edit-comic="${escapeHtml(comic.id)}">Editar</button>
+            <button type="button" data-read="${escapeHtml(comic.id)}">Abrir no leitor</button>
+            <button type="button" data-pdf="${escapeHtml(comic.id)}">Baixar PDF</button>
+            <button type="button" class="delete-comic" data-delete="${escapeHtml(comic.id)}">Excluir</button>
+          </article>`;
+        }).join('')}
+      </section>`).join('') || '<p class="message">Ainda não há quadrinhos publicados.</p>';
+    $('admin-library').querySelectorAll('[data-read]').forEach((button) => button.addEventListener('click', () => {
+      window.location.href = `./#comic-${encodeURIComponent(button.dataset.read)}`;
+    }));
     $('admin-library').querySelectorAll('[data-pdf]').forEach((button) => button.addEventListener('click', () => downloadComicPdf(button.dataset.pdf)));
     $('admin-library').querySelectorAll('[data-delete]').forEach((button) => button.addEventListener('click', () => deleteComic(button.dataset.delete)));
+    $('admin-library').querySelectorAll('[data-edit-comic]').forEach((button) => button.addEventListener('click', () => openComicEdit(button.dataset.editComic)));
+    $('admin-library').querySelectorAll('[data-standardize]').forEach((button) => button.addEventListener('click', () => {
+      standardizeSeries(Number(button.dataset.standardize));
+    }));
+  }
+  async function loadLibrary() {
+    status('library-status', 'Carregando…');
+    const previousSeriesSelection = $('comic-series').value;
+    const [comicsResult, seriesResult] = await Promise.all([
+      client.from(config.tables.comics).select('*'),
+      client.from(config.tables.series).select('*').order(seriesCols.name, { ascending: true })
+    ]);
+    if (comicsResult.error) throw comicsResult.error;
+    if (seriesResult.error) throw seriesResult.error;
+    state.comics = (comicsResult.data || []).sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
+    state.series = seriesResult.data || [];
+    renderSeriesSelect('comic-series');
+    if (previousSeriesSelection && !$('comic-series').value) $('episode-order').value = '';
+    renderSeriesSelect('edit-comic-series');
+    renderSeriesManagement();
+    renderAdminLibrary();
     status('library-status', '');
+  }
+  async function standardizeSeries(groupIndex) {
+    const group = state.libraryGroups[groupIndex];
+    if (!group || !group.comics.length || group.key === 'unassigned') return;
+    if (!window.confirm(`Renomear e numerar os ${group.comics.length} episódios de “${group.name}”?`)) return;
+    try {
+      const series = group.series || await findOrCreateSeries(
+        group.name,
+        group.comics[0][comicCols.category] || '',
+        group.comics[0][comicCols.synopsis] || '',
+        group.comics[0][comicCols.cover] || ''
+      );
+      for (let index = 0; index < group.comics.length; index++) {
+        const comic = group.comics[index];
+        const { error } = await client.from(config.tables.comics).update({
+          [comicCols.title]: `Episódio ${index + 1}`,
+          [comicCols.episodeOrder]: index + 1,
+          [comicCols.seriesId]: series[seriesCols.id],
+          [comicCols.series]: series[seriesCols.name]
+        }).eq('id', comic.id);
+        if (error) throw new Error(`Falha ao atualizar o episódio ${index + 1}: ${error.message}`);
+      }
+      await loadLibrary();
+      toast(`Série padronizada: ${group.comics.length} episódio(s).`);
+    } catch (error) {
+      status('library-status', `Não foi possível padronizar a série: ${error.message}`, true);
+      try { await loadLibrary(); } catch (reloadError) {
+        status('library-status', `Falha parcial ao padronizar: ${error.message}. Também não foi possível atualizar a lista: ${reloadError.message}`, true);
+      }
+    }
   }
   async function downloadComicPdf(id) {
     status('library-status', 'Carregando páginas para o PDF…');

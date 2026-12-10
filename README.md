@@ -21,23 +21,25 @@ Então abra <http://localhost:3000>. Esse servidor é apenas uma alternativa loc
 
 ## Supabase configurado
 
-As credenciais públicas (URL e chave `anon`) estão em [config.js](./config.js). O aplicativo usa somente estas tabelas:
+As credenciais públicas (URL e chave `anon`) estão em [config.js](./config.js). O aplicativo usa estas tabelas existentes:
 
+- Tabela `qia_series`
 - Tabela `qia_quadrinhos`
 - Tabela `qia_paginas`
 
-O projeto não usa Supabase Storage e não cria, altera nem remove tabelas. Todas as imagens são referenciadas por URLs externas salvas nas colunas `capa_url` e `imagem_url`. O formato de colunas esperado é:
+O projeto não usa Supabase Storage nem altera o schema do banco. Crie previamente a tabela e as colunas abaixo no Supabase. Todas as imagens são referenciadas por URLs externas salvas em `capa_url` e `imagem_url`.
 
 | Tabela | Colunas usadas |
 | --- | --- |
-| `qia_quadrinhos` | `id`, `titulo`, `serie`, `categoria`, `sinopse`, `capa_url` |
+| `qia_series` | `id`, `nome`, `categoria`, `sinopse`, `capa_url` |
+| `qia_quadrinhos` | `id`, `titulo`, `serie`, `serie_id`, `ordem_episodio`, `categoria`, `sinopse`, `capa_url` |
 | `qia_paginas` | `id`, `quadrinho_id`, `numero`, `imagem_url`, `texto_original`, `texto_traduzido` |
 
-Garanta que `qia_quadrinhos.serie` exista como coluna de texto antes de publicar; o projeto não altera o schema do Supabase. `categoria` pode guardar vários gêneros como texto separado por vírgulas.
+`serie_id` vincula cada episódio a `qia_series.id`; `serie` mantém uma cópia legível do nome para compatibilidade; `ordem_episodio` define a sequência. `categoria` pode guardar vários gêneros como texto separado por vírgulas. A tela de Séries do admin faz cadastro, edição e exclusão com desvinculação dos episódios, sem apagar quadrinhos.
 
 Se as colunas existentes tiverem outros nomes, ajuste somente o objeto `columns` de `config.js`. A tabela de quadrinhos precisa fornecer `id`; a tabela de páginas precisa conter a chave estrangeira configurada em `page.comicId`. A aplicação lê os registros com `select('*')` para não depender de colunas opcionais adicionais. `created_at` é opcional.
 
-Crie/convide a conta administrativa no Supabase Auth e entre em `/admin.html` no domínio publicado. O painel usa `signInWithPassword`. A chave `anon` não é segredo: configure políticas RLS nas duas tabelas para exigir autenticação/autorização nas operações de escrita. O painel de login, sozinho, não substitui RLS. Para a vitrine pública, permita leitura pública somente dos registros/conteúdos que deseja publicar. As permissões e políticas não são alteradas por este projeto.
+Crie/convide a conta administrativa no Supabase Auth e entre em `/admin.html` no domínio publicado. O painel usa `signInWithPassword`. A chave `anon` não é segredo: configure políticas RLS nas três tabelas para exigir autenticação/autorização nas operações de escrita. O painel de login, sozinho, não substitui RLS. Para a vitrine pública, permita leitura pública das séries, quadrinhos e páginas que deseja publicar. As permissões e políticas não são alteradas por este projeto.
 
 As imagens importadas por link são salvas como URLs originais e servidas ao navegador pelo proxy de imagem. O painel não oferece envio de arquivos locais nem faz upload de imagens. A exclusão remove as páginas relacionadas e então o registro do quadrinho.
 
@@ -46,8 +48,9 @@ As imagens importadas por link são salvas como URLs originais e servidas ao nav
 - Vitrine responsiva com busca por título e filtro por categoria.
 - Leitor fullscreen com navegação por setas, zoom, página única/rolagem, legendas pt-BR e exportação PDF.
 - Painel com autenticação Supabase, importação de página via URL, revisão/ordenação/remoção de imagens, adição manual de URLs, campos do quadrinho, tradução MyMemory, PDF local e publicação.
-- Importador de séries com seleção de capítulos, edição individual ou publicação em lote; cada registro usa `serie` e pode guardar vários gêneros em `categoria`, separados por vírgula.
-- Vitrine agrupa os capítulos pelo campo `serie`, permite buscar por título/série e filtrar qualquer gênero/categoria.
+- Gestão de séries com cadastro, edição, desvinculação, numeração e renomeação de episódios; seleção de série e próximo número ao publicar quadrinhos.
+- Importador de séries com seleção de capítulos, edição individual ou publicação em lote; cada episódio é ligado por `serie_id`, mantém o nome em `serie` e recebe `ordem_episodio`.
+- Vitrine lista as séries cadastradas e agrupa séries legadas, permite buscar por título/série e filtrar qualquer gênero/categoria. Os episódios são ordenados por `ordem_episodio`; o leitor oferece o próximo episódio ao terminar.
 - Extração de imagens de maior resolução: links para páginas individuais são extraídos em grupos de no máximo três requisições simultâneas e a imagem principal é selecionada por metadados, conteúdo principal e dimensões informadas.
 - Detecção/tradução de balões com escolha explícita entre Gemini 3.5 Flash Lite e Tesseract.js com tradução MyMemory; o OCR pré-processa as imagens, filtra ruído e limita as caixas, e os resultados JSON ficam na coluna `texto_traduzido`.
 - Gerenciamento da biblioteca com leitura, PDF e exclusão.

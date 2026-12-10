@@ -34,7 +34,7 @@
 
     <section id="dashboard" class="hidden">
       <div class="dashboard-title"><div><p class="eyebrow">PAINEL DE CONTROLE</p><h1>Gerenciar biblioteca</h1></div><button id="sign-out" class="secondary-button">Sair</button></div>
-      <nav class="tabs" aria-label="Seções do painel"><button class="tab active" data-tab="import">Importar por link</button><button class="tab" data-tab="library">Gerenciar biblioteca</button></nav>
+      <nav class="tabs" aria-label="Seções do painel"><button class="tab active" data-tab="import">Importar por link</button><button class="tab" data-tab="library">Gerenciar biblioteca</button><button class="tab" data-tab="series">Séries</button></nav>
 
       <section id="tab-import" class="admin-panel">
         <h2>Novo quadrinho</h2>
@@ -55,7 +55,11 @@
         </section>
         <div class="form-grid">
           <label>Título<input id="comic-title" type="text" required></label>
-          <label>Série / Coleção<input id="comic-series" type="text" placeholder="Nome da série"></label>
+          <div class="series-select-field">
+            <label>Série / Coleção<select id="comic-series"><option value="">Nenhuma (Quadrinho avulso)</option></select></label>
+            <button id="new-series-shortcut" type="button" class="secondary-button">+ Nova série</button>
+          </div>
+          <label>Nº do Episódio<input id="episode-order" type="number" min="1" step="1" placeholder="Opcional"></label>
           <label>Categoria / Gênero(s)<input id="comic-category" type="text" placeholder="Aventura, fantasia"></label>
           <label class="full-span">Sinopse<textarea id="comic-synopsis" rows="3"></textarea></label>
           <label class="full-span">Capa (URL opcional)<input id="comic-cover" type="url" placeholder="Por padrão, usa a primeira página"></label>
@@ -73,12 +77,37 @@
         <div class="section-heading"><h2>Quadrinhos publicados</h2><button id="refresh-library" class="secondary-button">Atualizar</button></div>
         <div id="admin-library" class="admin-library"></div><p id="library-status" class="message"></p>
       </section>
+
+      <section id="tab-series" class="admin-panel hidden">
+        <h2>Gerenciar séries</h2>
+        <form id="series-form" class="series-admin-form">
+          <label>Nome da série<input id="series-name" type="text" required></label>
+          <label>Categoria / Gênero<input id="series-category" type="text" placeholder="Aventura, fantasia"></label>
+          <label>Sinopse<textarea id="series-synopsis" rows="3"></textarea></label>
+          <label>Capa (URL opcional)<input id="series-cover" type="url" placeholder="https://..."></label>
+          <div class="form-actions"><button id="save-series" type="submit" class="primary-button">Cadastrar série</button><button id="cancel-series-edit" type="button" class="secondary-button">Limpar formulário</button></div>
+          <p id="series-admin-status" class="message" aria-live="polite"></p>
+        </form>
+        <div id="admin-series-list" class="admin-series-list"></div>
+      </section>
     </section>
   </main>
   <div id="preview-modal" class="preview-modal hidden" role="dialog" aria-modal="true" aria-label="Prévia ampliada da imagem">
     <button id="close-preview" class="preview-close" aria-label="Fechar prévia ampliada">✕</button>
     <img id="preview-modal-image" alt="Prévia ampliada da página">
     <a id="preview-modal-link" target="_blank" rel="noopener noreferrer">Abrir URL original ↗</a>
+  </div>
+  <div id="comic-edit-modal" class="series-dialog hidden" role="dialog" aria-modal="true" aria-labelledby="comic-edit-title">
+    <div class="series-dialog-panel">
+      <header class="series-dialog-header"><h2 id="comic-edit-title">Editar episódio</h2><button id="close-comic-edit" type="button" class="icon-button" aria-label="Fechar edição">✕</button></header>
+      <form id="comic-edit-form" class="series-admin-form">
+        <label>Título<input id="edit-comic-title" type="text" required></label>
+        <label>Nº do Episódio<input id="edit-comic-order" type="number" min="1" step="1"></label>
+        <label>Série<select id="edit-comic-series"><option value="">Nenhuma (Quadrinho avulso)</option></select></label>
+        <div class="form-actions"><button type="submit" class="primary-button">Salvar alterações</button><button id="cancel-comic-edit" type="button" class="secondary-button">Cancelar</button></div>
+        <p id="comic-edit-status" class="message" aria-live="polite"></p>
+      </form>
+    </div>
   </div>
   <div id="toast" class="toast" role="status"></div>
 </body>
