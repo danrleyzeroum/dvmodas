@@ -302,15 +302,13 @@
 
     const displayScale = image.clientWidth / image.naturalWidth;
     if (!displayScale) return;
-    const minimumDisplayFont = Math.max(11, Math.min(15, window.innerWidth * 0.014));
     wrapper.querySelectorAll('.reader-balloon').forEach((balloon) => {
       const index = Number(balloon.dataset.balloonIndex);
       const layout = window.QIABalloons.layout(
         balloonMeasureContext,
         image.naturalWidth,
         image.naturalHeight,
-        page.balloons[index],
-        minimumDisplayFont / displayScale
+        page.balloons[index]
       );
       if (!layout) return;
       balloon.style.left = `${layout.x / image.naturalWidth * 100}%`;

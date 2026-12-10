@@ -44,50 +44,40 @@
     return lines;
   }
 
-  function layout(context, width, height, balloon, minimumFontSize) {
+  function layout(context, width, height, balloon) {
     const [ymin, xmin, ymax, xmax] = balloon.box_2d.map((value) => Math.max(0, Math.min(1000, Number(value))));
-    let x = width * xmin / 1000;
-    let y = height * ymin / 1000;
-    let boxWidth = width * (xmax - xmin) / 1000;
-    let boxHeight = height * (ymax - ymin) / 1000;
+    const x = width * xmin / 1000;
+    const y = height * ymin / 1000;
+    const boxWidth = width * (xmax - xmin) / 1000;
+    const boxHeight = height * (ymax - ymin) / 1000;
     if (boxWidth < 2 || boxHeight < 2) return null;
 
-    const minFontSize = Number.isFinite(minimumFontSize) ? Math.max(7, minimumFontSize) : Math.max(7, width * 0.014);
-    const thinBox = boxHeight < minFontSize * 1.55;
-    if (thinBox) {
-      const horizontalPadding = Math.min(width * 0.05, boxWidth * 0.05);
-      const right = Math.min(width, x + boxWidth + horizontalPadding);
-      x = Math.max(0, x - horizontalPadding);
-      boxWidth = right - x;
-    }
-
-    const insetX = Math.min(5, boxWidth * 0.06);
-    const insetY = Math.min(5, boxHeight * 0.12, boxWidth * 0.06);
-    const textWidth = Math.max(1, boxWidth - insetX * 2);
+    const insetX = Math.min(4, boxWidth * 0.03);
+    const insetY = Math.min(4, boxHeight * 0.03);
+    const borderWidth = 1;
+    const textWidth = Math.max(1, boxWidth - (insetX + borderWidth) * 2);
+    const minFontSize = Math.max(1, Math.min(7, boxHeight * 0.22, boxWidth * 0.12));
     let fontSize = Math.max(minFontSize, Math.min(30, boxHeight * 0.28, boxWidth * 0.16));
     let lines;
     const measureLines = () => {
       context.font = `700 ${fontSize}px Arial, sans-serif`;
       lines = wrapText(context, balloon.translated, textWidth);
     };
+    const fits = () => lines.length * fontSize * 1.15 <= boxHeight - (insetY + borderWidth) * 2 &&
+      lines.every((line) => context.measureText(line).width <= textWidth);
     measureLines();
-    while (lines.length * fontSize * 1.15 > boxHeight - insetY * 2 && fontSize > minFontSize) {
-      fontSize = Math.max(minFontSize, fontSize - 1);
+    while (!fits() && fontSize > minFontSize) {
+      fontSize = Math.max(minFontSize, fontSize - Math.max(0.25, fontSize * 0.08));
       measureLines();
     }
-
-    if (thinBox) {
-      const requiredHeight = lines.length * fontSize * 1.15 + Math.max(insetY, fontSize * 0.12) * 2;
-      if (requiredHeight > boxHeight) {
-        const centerY = y + boxHeight / 2;
-        boxHeight = Math.min(height, requiredHeight);
-        y = Math.max(0, Math.min(height - boxHeight, centerY - boxHeight / 2));
-      }
+    while (!fits() && fontSize > 1) {
+      fontSize = Math.max(1, fontSize - Math.max(0.25, fontSize * 0.08));
+      measureLines();
     }
 
     return {
       x, y, boxWidth, boxHeight, fontSize, lines,
-      insetX, insetY, lineHeight: fontSize * 1.15
+      insetX, insetY, lineHeight: fontSize * 1.15, borderWidth
     };
   }
 
@@ -95,21 +85,26 @@
     for (const balloon of parse(balloons)) {
       const box = layout(context, width, height, balloon);
       if (!box) continue;
-      const { x, y, boxWidth, boxHeight, fontSize, lines, insetX, insetY, lineHeight } = box;
+      const { x, y, boxWidth, boxHeight, fontSize, lines, insetX, insetY, lineHeight, borderWidth } = box;
       const radius = Math.min(12, boxHeight / 4, boxWidth / 4);
+      const strokeInset = borderWidth / 2;
+      const shapeX = x + strokeInset;
+      const shapeY = y + strokeInset;
+      const shapeWidth = boxWidth - borderWidth;
+      const shapeHeight = boxHeight - borderWidth;
       context.beginPath();
       if (typeof context.roundRect === 'function') {
-        context.roundRect(x, y, boxWidth, boxHeight, radius);
+        context.roundRect(shapeX, shapeY, shapeWidth, shapeHeight, radius);
       } else {
-        context.moveTo(x + radius, y);
-        context.arcTo(x + boxWidth, y, x + boxWidth, y + boxHeight, radius);
-        context.arcTo(x + boxWidth, y + boxHeight, x, y + boxHeight, radius);
-        context.arcTo(x, y + boxHeight, x, y, radius);
-        context.arcTo(x, y, x + boxWidth, y, radius);
+        context.moveTo(shapeX + radius, shapeY);
+        context.arcTo(shapeX + shapeWidth, shapeY, shapeX + shapeWidth, shapeY + shapeHeight, radius);
+        context.arcTo(shapeX + shapeWidth, shapeY + shapeHeight, shapeX, shapeY + shapeHeight, radius);
+        context.arcTo(shapeX, shapeY + shapeHeight, shapeX, shapeY, radius);
+        context.arcTo(shapeX, shapeY, shapeX + shapeWidth, shapeY, radius);
       }
       context.fillStyle = '#fff';
       context.strokeStyle = '#151515';
-      context.lineWidth = Math.max(1, Math.min(3, fontSize / 7));
+      context.lineWidth = borderWidth;
       context.fill();
       context.stroke();
       context.fillStyle = '#111';
@@ -117,7 +112,7 @@
       context.textBaseline = 'middle';
       context.font = `700 ${fontSize}px Arial, sans-serif`;
       const firstY = y + boxHeight / 2 - (lines.length - 1) * lineHeight / 2;
-      lines.forEach((line, index) => context.fillText(line, x + boxWidth / 2, firstY + index * lineHeight, boxWidth - insetX * 2));
+      lines.forEach((line, index) => context.fillText(line, x + boxWidth / 2, firstY + index * lineHeight));
     }
   }
 
