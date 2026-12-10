@@ -420,36 +420,77 @@ export async function scrapeIndividualPage(input) {
   return { title: parsed.title, image: candidates[0]?.url || '', images: candidates.map((candidate) => candidate.url) };
 }
 
+function hasValidImageEnd(buffer, contentType) {
+  const bytes = new Uint8Array(buffer);
+  const mimeType = contentType.split(';', 1)[0].trim().toLowerCase();
+  const endsWith = (ending) => ending.every((byte, index) => bytes[bytes.length - ending.length + index] === byte);
+  if (mimeType === 'image/jpeg' || mimeType === 'image/jpg' || mimeType === 'image/pjpeg') {
+    return bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8 && endsWith([0xff, 0xd9]);
+  }
+  if (mimeType === 'image/png') {
+    return bytes.length >= 20 &&
+      bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
+      endsWith([0, 0, 0, 0, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82]);
+  }
+  if (mimeType === 'image/gif') {
+    return bytes.length >= 14 &&
+      String.fromCharCode(...bytes.slice(0, 3)) === 'GIF' && bytes[bytes.length - 1] === 0x3b;
+  }
+  if (mimeType === 'image/webp') {
+    if (bytes.length < 12 ||
+        String.fromCharCode(...bytes.slice(0, 4)) !== 'RIFF' ||
+        String.fromCharCode(...bytes.slice(8, 12)) !== 'WEBP') return false;
+    return new DataView(buffer).getUint32(4, true) + 8 === bytes.length;
+  }
+  if (mimeType === 'image/bmp') {
+    return bytes.length >= 14 && bytes[0] === 0x42 && bytes[1] === 0x4d &&
+      new DataView(buffer).getUint32(2, true) === bytes.length;
+  }
+  return bytes.length > 0;
+}
+
 export async function proxyImage(input, referer) {
-  const { response } = await fetchRemote(input, 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8', referer, {
-    cf: { cacheTtl: 86400, cacheEverything: true }
-  });
-  const contentType = response.headers.get('Content-Type') || 'application/octet-stream';
-  if (!contentType.toLowerCase().startsWith('image/')) {
-    await response.body?.cancel();
-    throw new ProxyError('O endereço não retornou um arquivo de imagem.', 415);
-  }
-
-  const declaredLength = Number(response.headers.get('Content-Length') || 0);
-  if (declaredLength > MAX_IMAGE_BYTES) {
-    await response.body?.cancel();
-    throw new ProxyError('A imagem remota excede o limite permitido.', 413);
-  }
-
-  let length = 0;
-  const limitedBody = response.body?.pipeThrough(new TransformStream({
-    transform(chunk, controller) {
-      length += chunk.byteLength;
-      if (length > MAX_IMAGE_BYTES) {
-        controller.error(new ProxyError('A imagem remota excede o limite permitido.', 413));
-        return;
+  let lastError;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const { response } = await fetchRemote(input, 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8', referer, {
+        cf: { cacheTtl: 0, cacheEverything: true }
+      });
+      const contentType = response.headers.get('Content-Type') || 'application/octet-stream';
+      if (!contentType.toLowerCase().startsWith('image/')) {
+        await response.body?.cancel();
+        throw new ProxyError('O endereço não retornou um arquivo de imagem.', 415);
       }
-      controller.enqueue(chunk);
+
+      const declaredLengthHeader = response.headers.get('Content-Length');
+      const declaredLength = declaredLengthHeader == null ? null : Number(declaredLengthHeader);
+      if (declaredLength != null && declaredLength > MAX_IMAGE_BYTES) {
+        await response.body?.cancel();
+        throw new ProxyError('A imagem remota excede o limite permitido.', 413);
+      }
+
+      let buffer;
+      try { buffer = await response.arrayBuffer(); }
+      catch (error) { throw new ProxyError(`Download incompleto da imagem: ${error.message}`, 502); }
+      if (buffer.byteLength > MAX_IMAGE_BYTES) {
+        throw new ProxyError('A imagem remota excede o limite permitido.', 413);
+      }
+      if (declaredLength != null && Number.isFinite(declaredLength) && buffer.byteLength !== declaredLength) {
+        throw new ProxyError(`Imagem incompleta: recebidos ${buffer.byteLength} de ${declaredLength} bytes.`, 502);
+      }
+      if (!hasValidImageEnd(buffer, contentType)) {
+        throw new ProxyError('A imagem recebida está truncada ou incompleta.', 502);
+      }
+
+      const headers = new Headers(CORS_HEADERS);
+      headers.set('Content-Type', contentType);
+      headers.set('Cache-Control', 'public, max-age=86400, s-maxage=86400, stale-while-revalidate=604800');
+      headers.set('X-Content-Type-Options', 'nosniff');
+      return new Response(buffer, { status: 200, headers });
+    } catch (error) {
+      lastError = error instanceof ProxyError ? error : new ProxyError(`Falha ao validar a imagem: ${error.message}`, 502);
+      if (attempt === 3 || lastError.status !== 502) throw lastError;
     }
-  }));
-  const headers = new Headers(CORS_HEADERS);
-  headers.set('Content-Type', contentType);
-  headers.set('Cache-Control', 'public, max-age=86400, s-maxage=86400, stale-while-revalidate=604800');
-  headers.set('X-Content-Type-Options', 'nosniff');
-  return new Response(limitedBody, { status: 200, headers });
+  }
+  throw lastError || new ProxyError('Falha ao buscar uma imagem íntegra.', 502);
 }

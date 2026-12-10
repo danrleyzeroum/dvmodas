@@ -268,7 +268,7 @@
         return `<div class="reader-balloon" data-balloon-index="${balloonIndex}" data-translation="${escapeHtml(balloon.translated)}" style="left:${xmin / 10}%;top:${ymin / 10}%;width:${(xmax - xmin) / 10}%;height:${(ymax - ymin) / 10}%">${escapeHtml(balloon.translated)}</div>`;
       }).join('');
       const imageUrl = imageProxyUrl(page.src);
-      return `<div class="reader-page is-loading" data-index="${index}"><div class="page-image-wrap" style="--zoom:${state.zoom}"><div class="page-loading" role="status"><span class="page-loading-spinner"></span><span>Carregando página...</span></div><img src="${escapeHtml(imageUrl)}" data-image-url="${escapeHtml(imageUrl)}" alt="Página ${index + 1}" loading="${index > 2 ? 'lazy' : 'eager'}">${overlays ? `<div class="reader-balloons">${overlays}</div>` : ''}${caption ? `<div class="translation-bubble">${escapeHtml(caption)}</div>` : ''}</div></div>`;
+      return `<div class="reader-page is-loading" data-index="${index}"><div class="page-image-wrap" style="--zoom:${state.zoom}"><div class="page-loading" role="status"><span class="page-loading-spinner"></span><span>Carregando página...</span></div><img src="${escapeHtml(imageUrl)}" data-image-url="${escapeHtml(imageUrl)}" data-manual-reload="0" alt="Página ${index + 1}" loading="${index > 2 ? 'lazy' : 'eager'}">${overlays ? `<div class="reader-balloons">${overlays}</div>` : ''}${caption ? `<div class="translation-bubble">${escapeHtml(caption)}</div>` : ''}</div></div>`;
     }).join('');
     $('reader-pages').querySelectorAll('.reader-page img').forEach((img) => {
       img.addEventListener('click', (event) => {
@@ -303,6 +303,7 @@
       page?.classList.remove('is-loaded', 'is-error');
       page?.classList.add('is-loading');
       const retryUrl = new URL(image.dataset.imageUrl, window.location.href);
+      if (Number(image.dataset.manualReload)) retryUrl.searchParams.set('_r', image.dataset.manualReload);
       retryUrl.searchParams.set('_retry', String(nextAttempt));
       image.src = retryUrl.href;
       return;
@@ -311,6 +312,26 @@
     page?.classList.add('is-error');
     const message = page?.querySelector('.page-loading > span:last-child');
     if (message) message.textContent = 'Não foi possível carregar a página.';
+  }
+  function reloadCurrentImage() {
+    if (!state.current) return;
+    const page = $('reader-pages').querySelector(`.reader-page[data-index="${state.page}"]`);
+    const image = page?.querySelector('img');
+    if (!image) return;
+    const nextReload = Number(image.dataset.manualReload || 0) >= 2
+      ? 1
+      : Number(image.dataset.manualReload || 0) + 1;
+    image.dataset.manualReload = String(nextReload);
+    image.dataset.retryCount = '0';
+    const reloadUrl = new URL(image.dataset.imageUrl, window.location.href);
+    reloadUrl.searchParams.set('_r', String(nextReload));
+    page.classList.remove('is-loaded', 'is-error');
+    page.classList.add('is-loading');
+    const message = page.querySelector('.page-loading > span:last-child');
+    const spinner = page.querySelector('.page-loading-spinner');
+    if (message) message.textContent = 'Recarregando imagem...';
+    if (spinner) spinner.style.display = '';
+    image.src = reloadUrl.href;
   }
   function preloadUpcomingPages(index) {
     state.preloadImages = [];
@@ -403,11 +424,32 @@
     renderReader();
   }
   async function proxyImage(src) {
-    if (src.startsWith('data:')) return src;
-    const url = src.startsWith('/api/image-proxy') ? src : `/api/image-proxy?url=${encodeURIComponent(src)}`;
-    const response = await fetch(url);
-    if (!response.ok) throw new Error(`O proxy de imagem respondeu ${response.status}`);
-    return URL.createObjectURL(await response.blob());
+    let lastError;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      let imageUrl;
+      try {
+        let url = imageProxyUrl(src);
+        if (!/^(?:data:|blob:)/i.test(url)) {
+          const parsed = new URL(url, window.location.href);
+          parsed.searchParams.set('_r', String(attempt));
+          url = parsed.href;
+        }
+        const response = await fetch(url, { cache: 'no-store' });
+        if (!response.ok) throw new Error(`O proxy de imagem respondeu HTTP ${response.status}`);
+        const blob = await response.blob();
+        if (!blob.size) throw new Error('O proxy retornou uma imagem vazia.');
+        imageUrl = URL.createObjectURL(blob);
+        const image = new Image();
+        image.src = imageUrl;
+        await image.decode();
+        return { image, imageUrl };
+      } catch (error) {
+        lastError = error;
+        if (imageUrl) URL.revokeObjectURL(imageUrl);
+        if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, attempt * 300));
+      }
+    }
+    throw new Error(`Não foi possível carregar uma imagem íntegra após 3 tentativas: ${lastError?.message || 'erro desconhecido'}`);
   }
   async function createPdf(title, pages) {
     if (!window.jspdf?.jsPDF) throw new Error('A biblioteca jsPDF não carregou. Verifique a conexão e tente novamente.');
@@ -415,10 +457,8 @@
     const pdf = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
     for (let index = 0; index < pages.length; index++) {
       const p = pages[index];
-      const imageUrl = await proxyImage(p.src);
-      const image = new Image();
+      const { image, imageUrl } = await proxyImage(p.src);
       try {
-        await new Promise((resolve, reject) => { image.onload = resolve; image.onerror = reject; image.src = imageUrl; });
         if (index) pdf.addPage();
         const margin = 24;
         const balloons = state.captions ? p.balloons : [];
@@ -456,6 +496,7 @@
   $('previous-page').addEventListener('click', () => changePage(-1));
   $('next-page').addEventListener('click', () => changePage(1));
   $('reader-pages').addEventListener('scroll', handleReaderScroll, { passive: true });
+  $('reader-reload-image').addEventListener('click', reloadCurrentImage);
   $('next-episode').addEventListener('click', () => {
     const nextId = state.current?.nextComicId;
     if (nextId) openComic(nextId);

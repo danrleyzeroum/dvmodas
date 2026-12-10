@@ -48,15 +48,18 @@ export async function onRequestPost({ request }) {
     return jsonResponse({ error: 'O corpo deve ser um objeto JSON.' }, 400);
   }
 
+  const imageData = typeof body.imageData === 'string' ? body.imageData.trim() : '';
   const imageUrl = typeof body.imageUrl === 'string' ? body.imageUrl.trim() : '';
+  const imageInput = imageData || imageUrl;
   const apiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
-  if (!imageUrl || !apiKey) return jsonResponse({ error: 'Informe imageUrl e apiKey.' }, 400);
-  if (imageUrl.length > 14 * 1024 * 1024) return jsonResponse({ error: 'A imagem excede o limite de envio.' }, 413);
+  if (!imageInput || !apiKey) return jsonResponse({ error: 'Informe imageData (Base64) ou imageUrl e apiKey.' }, 400);
+  if (imageInput.length > 14 * 1024 * 1024) return jsonResponse({ error: 'A imagem excede o limite de envio.' }, 413);
 
+  let imageBytes;
   try {
     let mimeType;
-    let imageBytes;
-    const dataUrlMatch = imageUrl.match(/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/]+={0,2})$/i);
+    const dataUrlMatch = imageInput.match(/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/]+={0,2})$/i);
+    if (imageData && !dataUrlMatch) throw new ProxyError('A imagem Base64 enviada é inválida.', 400);
     if (dataUrlMatch) {
       mimeType = dataUrlMatch[1].toLowerCase();
       let binary;
@@ -65,10 +68,10 @@ export async function onRequestPost({ request }) {
       if (binary.length > MAX_IMAGE_BYTES) throw new ProxyError('A imagem excede o limite de 10 MB para análise.', 413);
       imageBytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
     } else {
-      if (imageUrl.startsWith('data:') || imageUrl.startsWith('blob:')) {
+      if (imageInput.startsWith('data:') || imageInput.startsWith('blob:')) {
         throw new ProxyError('URL de imagem local inválida.', 400);
       }
-      const imageResponse = await proxyImage(imageUrl);
+      const imageResponse = await proxyImage(imageInput);
       mimeType = (imageResponse.headers.get('Content-Type') || '').split(';')[0].toLowerCase();
       if (!['image/jpeg', 'image/png', 'image/webp'].includes(mimeType)) {
         throw new ProxyError('Formato de imagem não suportado para análise.', 415);
@@ -113,6 +116,8 @@ export async function onRequestPost({ request }) {
       })
     });
 
+    imageBytes.fill(0);
+    imageBytes = null;
     if (!geminiResponse.ok) {
       const errorText = await geminiResponse.text();
       let errorDetails;
@@ -128,6 +133,8 @@ export async function onRequestPost({ request }) {
   } catch (error) {
     const status = error instanceof ProxyError ? error.status : 502;
     return jsonResponse({ error: error.message || 'Falha ao traduzir os balões.' }, status);
+  } finally {
+    imageBytes?.fill(0);
   }
 }
 

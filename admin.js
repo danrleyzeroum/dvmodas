@@ -870,6 +870,38 @@
       bitmap.close();
     }
   }
+  async function geminiImageData(page) {
+    const pageIndex = state.pages.indexOf(page);
+    const preview = pageIndex >= 0
+      ? $('import-pages').querySelector(`.page-item[data-index="${pageIndex}"] .page-preview`)
+      : null;
+    let source = preview?.complete && preview.naturalWidth && preview.naturalHeight ? preview : null;
+    let bitmap;
+    if (!source) {
+      const response = await fetch(imageProxyUrl(page.src, page.referer));
+      if (!response.ok) throw new Error(`Não foi possível preparar a imagem para o Gemini (${response.status}).`);
+      bitmap = await createImageBitmap(await response.blob());
+      source = bitmap;
+    }
+
+    try {
+      const sourceWidth = source.naturalWidth || source.width;
+      const sourceHeight = source.naturalHeight || source.height;
+      if (!sourceWidth || !sourceHeight) throw new Error('A imagem da página não possui dimensões válidas.');
+      const scale = Math.min(1, 1600 / Math.max(sourceWidth, sourceHeight));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(sourceWidth * scale));
+      canvas.height = Math.max(1, Math.round(sourceHeight * scale));
+      const context = canvas.getContext('2d');
+      if (!context) throw new Error('Não foi possível preparar a imagem para o Gemini.');
+      context.fillStyle = '#fff';
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(source, 0, 0, canvas.width, canvas.height);
+      return canvas.toDataURL('image/jpeg', 0.85);
+    } finally {
+      bitmap?.close();
+    }
+  }
   function wait(milliseconds) {
     return new Promise((resolve) => setTimeout(resolve, milliseconds));
   }
@@ -898,11 +930,12 @@
   }
   async function translateBalloonsWithGemini(page, apiKey, pageNumber, pageCount, progressId = 'publish-status') {
     const retryDelays = [3000, 6000, 10000];
+    const imageData = await geminiImageData(page);
     for (let attempt = 1; attempt <= 3; attempt++) {
       const response = await fetch('/api/translate-page', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ imageUrl: page.src, apiKey })
+        body: JSON.stringify({ imageData, apiKey })
       });
       let payload;
       try { payload = await response.json(); }
