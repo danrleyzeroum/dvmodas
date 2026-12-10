@@ -342,7 +342,7 @@ function extractSeriesChapters(html, baseUrl) {
   return chapters;
 }
 
-export async function scrapePage(input) {
+export async function scrapePage(input, mode = 'chapter') {
   const { response, url } = await fetchRemote(input, 'text/html,application/xhtml+xml');
   const contentType = (response.headers.get('Content-Type') || '').toLowerCase();
   if (contentType && !contentType.includes('text/html') && !contentType.includes('application/xhtml+xml')) {
@@ -351,11 +351,10 @@ export async function scrapePage(input) {
   }
   const html = await readLimitedText(response, MAX_HTML_BYTES);
   const parsed = parsePage(html, url.href);
+  if (mode === 'chapter') return { ...parsed, type: 'chapter' };
+
   const chapters = extractSeriesChapters(html, url.href);
-  if (chapters.length >= 2) {
-    return { ...parsed, type: 'series', seriesTitle: parsed.title, chapters };
-  }
-  return { ...parsed, type: 'chapter' };
+  return { ...parsed, type: 'series', seriesTitle: parsed.title, chapters };
 }
 
 export async function scrapeIndividualPage(input) {

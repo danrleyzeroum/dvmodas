@@ -38,6 +38,12 @@
 
       <section id="tab-import" class="admin-panel">
         <h2>Novo quadrinho</h2>
+        <label class="scrape-mode-label">Modo de importação
+          <select id="scrape-mode">
+            <option value="chapter" selected>Capítulo único (1 Issue)</option>
+            <option value="series">Série em lote (Vários Issues)</option>
+          </select>
+        </label>
         <div class="import-row"><label class="grow">Link da página do quadrinho<input id="source-url" type="url" placeholder="https://exemplo.com/capitulo" inputmode="url"></label><button id="scan-page" class="secondary-button align-end">Varrer página</button></div>
         <p id="scan-status" class="message" aria-live="polite"></p>
         <section id="series-import-panel" class="series-import-panel hidden" aria-label="Capítulos encontrados na série">

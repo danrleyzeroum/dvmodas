@@ -86,14 +86,14 @@
     $('tab-library').classList.toggle('hidden', tab.dataset.tab !== 'library');
     if (tab.dataset.tab === 'library') loadLibrary().catch((error) => status('library-status', error.message, true));
   }));
-  async function requestScrape(url) {
-    const response = await fetch(`/api/scrape?url=${encodeURIComponent(url)}`);
+  async function requestScrape(url, mode = 'chapter') {
+    const response = await fetch(`/api/scrape?url=${encodeURIComponent(url)}&mode=${encodeURIComponent(mode)}`);
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || `Resposta ${response.status}`);
     return data;
   }
   async function extractChapterPages(url, progressId, title) {
-    const result = await requestScrape(url);
+    const result = await requestScrape(url, 'chapter');
     if (result.type === 'series') throw new Error('Este link ainda aponta para uma série. Abra um capítulo específico.');
     const pages = [];
     if (result.pageUrls?.length) {
@@ -140,6 +140,7 @@
     try {
       state.sourceUrl = chapter.url;
       $('source-url').value = chapter.url;
+      $('scrape-mode').value = 'chapter';
       const result = await extractChapterPages(chapter.url, 'series-status', chapter.title);
       $('comic-title').value = chapter.title || result.title;
       $('comic-cover').value = chapter.coverUrl || result.pages[0].src;
@@ -157,7 +158,7 @@
     status('scan-status', 'Buscando a página…');
     $('scan-page').disabled = true;
     try {
-      const result = await requestScrape(url);
+      const result = await requestScrape(url, $('scrape-mode').value);
       state.sourceUrl = url;
       if (result.type === 'series' && Array.isArray(result.chapters)) {
         state.seriesTitle = result.seriesTitle || result.title || '';

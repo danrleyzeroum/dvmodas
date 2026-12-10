@@ -5,6 +5,24 @@
   border-radius: 10px;
   background: #131318;
 }
+.scrape-mode-label {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  width: min(100%, 360px);
+  margin: 0 0 12px;
+  color: #d4d1dc;
+  font-size: 13px;
+  font-weight: 600;
+}
+.scrape-mode-label select {
+  min-height: 42px;
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #121217;
+  color: var(--text);
+}
 .series-import-panel .section-heading {
   margin: 0 0 12px;
 }
