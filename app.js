@@ -4,7 +4,7 @@
   const state = {
     comics: [], series: [], pageCounts: new Map(), seriesGroups: new Map(), current: null,
     page: 0, zoom: 1, vertical: false, captions: true, preloadImages: [],
-    activeQuickFilter: 'all', activePortalTab: 'all', sortMode: 'recent', heroIndex: 0, heroTimer: null,
+    activeQuickFilter: 'all', activePortalTab: 'all', sortMode: 'recent', heroIndex: 0, heroRailOffset: 0, heroTimer: null,
     heroPreviewToken: 0,
     autoScrollFrame: 0, autoScrollTime: 0, autoScrollActive: false,
     focusMode: false, focusTimer: 0
@@ -383,7 +383,7 @@
       );
       return latest(b) - latest(a) || a.title.localeCompare(b.title, 'pt-BR', { sensitivity: 'base' });
     });
-    return groups.slice(0, 5);
+    return groups.length ? groups : [...state.seriesGroups.values()];
   }
   function renderSeriesMenu() {
     const groups = [...state.seriesGroups.values()]
@@ -404,6 +404,7 @@
     const resumeComic = progress && group.comics.find((comic) => String(comic.id) === String(progress.comic_id));
     const comic = resumeComic || group.comics[0];
     if (comic) openComic(comic.id, resumeComic ? progress.page : 0);
+    else openSeries(group.key);
   }
   async function renderHeroPreviews(comic, token) {
     const preview = $('hero-previews');
@@ -440,6 +441,43 @@
       button.addEventListener('click', () => openComic(comic.id, Number(button.dataset.previewPage)));
     });
   }
+  function renderHeroRail(group, featured) {
+    const allSeriesGroups = [...state.seriesGroups.values()]
+      .sort((a, b) => a.title.localeCompare(b.title, 'pt-BR', { sensitivity: 'base' }));
+    const alternatives = allSeriesGroups.filter((item) => item.key !== group.key);
+    const railGroups = alternatives.length
+      ? [group, ...Array.from({ length: 2 }, (_, offset) =>
+        alternatives[(state.heroRailOffset + offset) % alternatives.length])]
+      : [group, group, group];
+    $('hero-slides').innerHTML = railGroups.map((railGroup, slotIndex) => {
+      const railComic = railGroup.comics[0];
+      const railCover = (railGroup.series && seriesValue(railGroup.series, 'cover')) ||
+        (railComic ? comicValue(railComic, 'cover', ['cover_url', 'capa']) : '');
+      const isActive = slotIndex === 0;
+      return `<button type="button" class="hero-rail-card${isActive ? ' is-active' : ''}" data-hero-key="${escapeHtml(railGroup.key)}">
+        ${railCover ? `<img loading="lazy" src="${escapeHtml(imageProxyUrl(railCover))}" alt="" onerror="this.remove()">` : '<span class="hero-rail-fallback">✦</span>'}
+        <span class="hero-rail-card-copy"><small>${escapeHtml(displaySeriesStatus(railGroup.series))}</small><strong>${escapeHtml(railGroup.title)}</strong><span>${railGroup.comics.length} ${railGroup.comics.length === 1 ? 'episódio' : 'episódios'}</span></span>
+        ${isActive ? '<span class="hero-rail-active-badge">LENDO / DESTAQUE</span>' : ''}
+      </button>`;
+    }).join('');
+    $('hero-slides').querySelectorAll('[data-hero-key]').forEach((button) => {
+      button.addEventListener('click', () => {
+        const selectedIndex = featured.findIndex((item) => item.key === button.dataset.heroKey);
+        if (selectedIndex >= 0) renderHeroAt(selectedIndex);
+        else openSeries(button.dataset.heroKey);
+      });
+    });
+    const canScrollRail = allSeriesGroups.length > 1;
+    $('hero-previous').disabled = !canScrollRail;
+    $('hero-next').disabled = !canScrollRail;
+    const shiftRail = (direction) => {
+      if (!alternatives.length) return;
+      state.heroRailOffset = (state.heroRailOffset + direction + alternatives.length) % alternatives.length;
+      renderHeroRail(group, featured);
+    };
+    $('hero-previous').onclick = () => shiftRail(-1);
+    $('hero-next').onclick = () => shiftRail(1);
+  }
   function renderHeroAt(index) {
     const groups = featuredSeries();
     if (!groups.length) {
@@ -450,46 +488,30 @@
       return;
     }
     state.heroIndex = (index + groups.length) % groups.length;
+    state.heroRailOffset = 0;
     const group = groups[state.heroIndex];
     const firstComic = group.comics[0];
     const cover = (group.series && seriesValue(group.series, 'cover')) ||
-      comicValue(firstComic, 'cover', ['cover_url', 'capa']) || '';
+      (firstComic ? comicValue(firstComic, 'cover', ['cover_url', 'capa']) : '');
     const synopsis = (group.series && seriesValue(group.series, 'synopsis')) ||
-      comicValue(firstComic, 'synopsis', ['sinopse']) || 'Entre nesta coleção e continue a aventura episódio por episódio.';
+      (firstComic ? comicValue(firstComic, 'synopsis', ['sinopse']) : '') ||
+      'Entre nesta coleção e continue a aventura episódio por episódio.';
     const status = displaySeriesStatus(group.series);
+    const heroAction = firstComic ? '▶ LER AGORA' : 'VER SÉRIE';
     $('hero-primary').innerHTML = `<div class="hero-main-art">${cover ? `<img src="${escapeHtml(imageProxyUrl(cover))}" alt="" fetchpriority="high" onerror="this.remove()">` : ''}</div>
       <div class="hero-main-shade"></div>
       <div class="hero-main-copy">
         <p class="eyebrow"><span class="live-dot"></span> DESTAQUE · ${escapeHtml(status)}</p>
         <h1>${escapeHtml(group.title)}</h1>
         <p class="hero-main-summary">${escapeHtml(synopsis)}</p>
-        <div class="hero-preview-row"><span>PRÉVIAS DO EPISÓDIO 1</span><div id="hero-previews" class="hero-previews"><span class="preview-loading">Carregando prévias…</span></div></div>
-        <button type="button" class="hero-read-button" data-hero-read>▶ LER AGORA</button>
+        ${firstComic ? '<div class="hero-preview-row"><span>PRÉVIAS DO EPISÓDIO 1</span><div id="hero-previews" class="hero-previews"><span class="preview-loading">Carregando prévias…</span></div></div>' : ''}
+        <button type="button" class="hero-read-button" data-hero-read>${heroAction}</button>
       </div>
       <span class="hero-episode-count">${group.comics.length} ${group.comics.length === 1 ? 'episódio' : 'episódios'}</span>`;
     $('hero-primary').querySelector('[data-hero-read]').addEventListener('click', () => openFeaturedSeries(group));
     const token = ++state.heroPreviewToken;
     renderHeroPreviews(firstComic, token);
-
-    const railGroups = Array.from({ length: Math.min(3, groups.length - 1) }, (_, offset) =>
-      groups[(state.heroIndex + offset + 1) % groups.length]);
-    $('hero-slides').innerHTML = railGroups.map((railGroup) => {
-      const railIndex = groups.indexOf(railGroup);
-      const railComic = railGroup.comics[0];
-      const railCover = (railGroup.series && seriesValue(railGroup.series, 'cover')) ||
-        comicValue(railComic, 'cover', ['cover_url', 'capa']) || '';
-      return `<button type="button" class="hero-rail-card" data-hero-index="${railIndex}">
-        ${railCover ? `<img loading="lazy" src="${escapeHtml(imageProxyUrl(railCover))}" alt="" onerror="this.remove()">` : '<span class="hero-rail-fallback">✦</span>'}
-        <span class="hero-rail-card-copy"><small>${escapeHtml(displaySeriesStatus(railGroup.series))}</small><strong>${escapeHtml(railGroup.title)}</strong><span>${railGroup.comics.length} ${railGroup.comics.length === 1 ? 'episódio' : 'episódios'}</span></span>
-      </button>`;
-    }).join('');
-    $('hero-slides').querySelectorAll('[data-hero-index]').forEach((button) => {
-      button.addEventListener('click', () => renderHeroAt(Number(button.dataset.heroIndex)));
-    });
-    $('hero-previous').disabled = groups.length < 2;
-    $('hero-next').disabled = groups.length < 2;
-    $('hero-previous').onclick = () => renderHeroAt(state.heroIndex - 1);
-    $('hero-next').onclick = () => renderHeroAt(state.heroIndex + 1);
+    renderHeroRail(group, groups);
   }
   function renderHero() {
     clearInterval(state.heroTimer);

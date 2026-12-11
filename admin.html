@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#101014">
-  <title>Admin — Quadrinhos IA</title>
+  <meta name="theme-color" content="#f26900">
+  <title>Painel Admin — Quadrinhos IA</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="series.css">
@@ -15,11 +15,28 @@
   <script defer src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
   <script defer src="admin.js"></script>
 </head>
-<body class="admin-body">
-  <header class="site-header">
-    <a class="brand" href="./"><span class="brand-mark">Q</span><span>Quadrinhos <b>IA</b></span></a>
-    <a class="admin-link" href="./">← Voltar à vitrine</a>
+<body class="admin-body editorial-theme">
+  <header class="site-header portal-header admin-portal-header">
+    <a class="brand" href="./" aria-label="Quadrinhos IA, vitrine"><span class="brand-mark">Q</span><span>Quadrinhos <b>IA</b><small>• Painel Admin</small></span></a>
+    <div class="admin-header-indicators" aria-label="Indicadores do painel">
+      <span id="admin-series-count">Séries: —</span>
+      <span id="admin-episode-count">Episódios: —</span>
+      <span id="admin-gemini-indicator" class="admin-gemini-indicator">Gemini: verificando…</span>
+    </div>
+    <div class="admin-header-actions">
+      <button id="admin-theme-toggle" class="theme-toggle" type="button" aria-label="Ativar modo escuro">☾ <span>Modo Escuro</span></button>
+      <a class="admin-link admin-back-link" href="./">← Voltar para a vitrine</a>
+    </div>
   </header>
+  <nav id="admin-tabs" class="portal-nav admin-portal-nav hidden" aria-label="Abas do painel">
+    <div class="portal-nav-tabs admin-tab-pills">
+      <button class="tab active" type="button" data-tab="import" aria-pressed="true">1. Importar &amp; Publicar</button>
+      <button class="tab" type="button" data-tab="library" aria-pressed="false">2. Gerenciar Biblioteca</button>
+      <button class="tab" type="button" data-tab="series" aria-pressed="false">3. Séries &amp; Glossário</button>
+      <button class="tab" type="button" data-tab="tools" aria-pressed="false">4. Ferramentas &amp; Backup</button>
+    </div>
+    <button id="admin-sign-out" class="admin-sign-out" type="button">Sair</button>
+  </nav>
   <main class="admin-main">
     <section id="login-panel" class="login-panel">
       <p class="eyebrow">ÁREA RESTRITA</p><h1>Acesso do administrador</h1>
@@ -33,37 +50,24 @@
     </section>
 
     <section id="dashboard" class="hidden">
-      <div class="dashboard-title"><div><p class="eyebrow">PAINEL DE CONTROLE</p><h1>Gerenciar biblioteca</h1></div><button id="sign-out" class="secondary-button">Sair</button></div>
-      <nav class="tabs" aria-label="Seções do painel"><button class="tab active" data-tab="import">Importar por link</button><button class="tab" data-tab="library">Gerenciar biblioteca</button><button class="tab" data-tab="series">Séries</button></nav>
+      <div class="dashboard-title"><div><p class="eyebrow">PAINEL DE CONTROLE</p><h1>Quadrinhos IA</h1></div></div>
 
-      <section id="tab-import" class="admin-panel">
-        <h2>Novo quadrinho</h2>
-        <label class="scrape-mode-label">Modo de importação
-          <select id="scrape-mode">
-            <option value="chapter" selected>Capítulo único (1 Issue)</option>
-            <option value="series">Série em lote (Vários Issues)</option>
-          </select>
-        </label>
-        <div class="import-row"><label class="grow">Link da página do quadrinho<input id="source-url" type="url" placeholder="https://exemplo.com/capitulo" inputmode="url"></label><button id="scan-page" class="secondary-button align-end">Varrer página</button></div>
-        <p id="scan-status" class="message" aria-live="polite"></p>
-        <section id="series-import-panel" class="series-import-panel hidden" aria-label="Capítulos encontrados na série">
-          <div class="section-heading"><div><h3 id="series-import-title">Série encontrada</h3><span id="series-import-count" class="comic-meta"></span></div><button id="rename-series-episodes" type="button" class="secondary-button">Renomear para Episódio 1, 2, 3...</button></div>
-          <div id="series-chapter-list" class="series-chapter-list"></div>
-          <label class="series-auto-translate"><input id="series-auto-translate" type="checkbox"> Traduzir automaticamente com Gemini (OCR como fallback) ao importar</label>
-          <label class="series-auto-translate"><input id="series-ptbr" type="checkbox"> Já está em pt-BR (não traduzir)</label>
-          <button id="import-series-selected" type="button" class="primary-button">Importar selecionados em lote</button>
-          <p id="series-status" class="message" aria-live="polite"></p>
-        </section>
-        <div class="form-grid">
-          <label>Título<input id="comic-title" type="text" required></label>
+      <section id="tab-import" class="admin-tab-content">
+        <section class="admin-card">
+          <h2 class="admin-card-title"><span>01</span> Dados do Episódio e Série</h2>
+          <div class="form-grid">
           <div class="series-select-field">
             <label>Série / Coleção<select id="comic-series"><option value="">Nenhuma (Quadrinho avulso)</option></select></label>
             <button id="new-series-shortcut" type="button" class="secondary-button">+ Nova série</button>
           </div>
           <label>Nº do Episódio<input id="episode-order" type="number" min="1" step="1" placeholder="Opcional"></label>
+          <label>Título<input id="comic-title" type="text" required></label>
           <label>Categoria / Gênero(s)<input id="comic-category" type="text" placeholder="Aventura, fantasia"></label>
+          <div class="full-span cover-url-field">
+            <label for="comic-cover">URL da capa (opcional)</label>
+            <div class="cover-url-control"><input id="comic-cover" type="url" placeholder="Por padrão, usa a primeira página"><div class="cover-url-preview"><img id="comic-cover-preview" class="hidden" alt="Prévia da capa"><span id="comic-cover-preview-placeholder">Prévia da capa</span></div></div>
+          </div>
           <label class="full-span">Sinopse<textarea id="comic-synopsis" rows="3"></textarea></label>
-          <label class="full-span">Capa (URL opcional)<input id="comic-cover" type="url" placeholder="Por padrão, usa a primeira página"></label>
           <label class="full-span ptbr-option"><input id="comic-ptbr" type="checkbox"> Já está em pt-BR (não traduzir)</label>
           <div class="full-span gemini-key-setting">
             <label for="gemini-key">Chave da API do Gemini</label>
@@ -75,22 +79,49 @@
             <small class="field-help">Deixe vazio para usar a chave segura configurada no Cloudflare Pages, ou salve uma chave personalizada somente neste navegador. O OCR gratuito não usa chave.</small>
             <p id="gemini-key-status" class="message" aria-live="polite"></p>
           </div>
-        </div>
-        <label class="manual-urls">Adicionar URLs de imagens (uma por linha)<textarea id="manual-image-urls" rows="3" placeholder="https://.../pagina-1.jpg"></textarea></label>
-        <button id="add-urls" class="secondary-button">Adicionar URLs</button>
-        <div class="pages-heading"><h3>Páginas <span id="page-count" class="count-pill">0</span></h3><span>Arraste para reordenar não disponível; use os controles de ordem.</span></div>
-        <div id="import-pages" class="import-pages"></div>
-        <div class="form-actions"><button id="translate-all" class="secondary-button">Traduzir textos (EN → pt-BR)</button><button id="translate-balloon-gemini" class="secondary-button">Traduzir com Gemini (IA)</button><button id="translate-balloon-ocr" class="secondary-button">Traduzir com OCR (Grátis)</button><button id="download-local" class="secondary-button">Baixar PDF localmente</button><button id="publish-comic" class="primary-button">Publicar no site</button></div>
-        <p id="publish-status" class="message" aria-live="polite"></p>
+          </div>
+        </section>
+
+        <section class="admin-card">
+          <h2 class="admin-card-title"><span>02</span> Importação de Páginas</h2>
+          <label class="scrape-mode-label">Modo de importação
+            <select id="scrape-mode">
+              <option value="chapter" selected>Capítulo único (1 Issue)</option>
+              <option value="series">Série em lote (Vários Issues)</option>
+            </select>
+          </label>
+          <div class="import-row"><label class="grow">Link da página do quadrinho<input id="source-url" type="url" placeholder="https://exemplo.com/capitulo" inputmode="url"></label><button id="scan-page" class="primary-button align-end">Varrer página</button></div>
+          <p id="scan-status" class="message" aria-live="polite"></p>
+          <section id="series-import-panel" class="series-import-panel hidden" aria-label="Capítulos encontrados na série">
+            <div class="section-heading"><div><h3 id="series-import-title">Série encontrada</h3><span id="series-import-count" class="comic-meta"></span></div><button id="rename-series-episodes" type="button" class="secondary-button">Renomear para Episódio 1, 2, 3...</button></div>
+            <div id="series-chapter-list" class="series-chapter-list"></div>
+            <label class="series-auto-translate"><input id="series-auto-translate" type="checkbox"> Traduzir automaticamente com Gemini (OCR como fallback) ao importar</label>
+            <label class="series-auto-translate"><input id="series-ptbr" type="checkbox"> Já está em pt-BR (não traduzir)</label>
+            <button id="import-series-selected" type="button" class="primary-button">Importar selecionados em lote</button>
+            <p id="series-status" class="message" aria-live="polite"></p>
+          </section>
+          <div class="manual-url-row">
+            <label class="manual-urls">Adicionar URLs de imagens (uma por linha)<textarea id="manual-image-urls" rows="3" placeholder="https://.../pagina-1.jpg"></textarea></label>
+            <button id="add-urls" class="primary-button">Adicionar URLs</button>
+          </div>
+        </section>
+
+        <section class="admin-card publish-pages-card">
+          <h2 class="admin-card-title"><span>03</span> Ações e Páginas do Episódio</h2>
+          <div class="form-actions"><button id="translate-all" class="secondary-button">Traduzir textos (EN → pt-BR)</button><button id="translate-balloon-gemini" class="primary-button">Traduzir com Gemini (IA)</button><button id="translate-balloon-ocr" class="secondary-button">Traduzir com OCR (Grátis)</button><button id="download-local" class="secondary-button">Baixar PDF localmente</button><button id="publish-comic" class="primary-button">Publicar no site</button></div>
+          <p id="publish-status" class="message" aria-live="polite"></p>
+          <div class="pages-heading"><h3>Páginas <span id="page-count" class="count-pill">0</span></h3><span>Use os controles para ajustar a ordem.</span></div>
+          <div id="import-pages" class="import-pages"></div>
+        </section>
       </section>
 
-      <section id="tab-library" class="admin-panel hidden">
+      <section id="tab-library" class="admin-tab-content admin-card hidden">
         <div class="section-heading"><h2>Quadrinhos publicados</h2><div class="library-tools"><button id="translate-pending-library" type="button" class="secondary-button">Traduzir pendentes da biblioteca</button><button id="stop-translate-library" type="button" class="secondary-button" disabled>Parar</button><button id="check-image-links" type="button" class="secondary-button">Verificar links das imagens</button><button id="export-catalog-backup" type="button" class="secondary-button">Exportar backup (.json)</button><button id="refresh-library" class="secondary-button">Atualizar</button></div></div>
         <div id="admin-library" class="admin-library"></div><p id="library-status" class="message"></p>
       </section>
 
-      <section id="tab-series" class="admin-panel hidden">
-        <h2>Gerenciar séries</h2>
+      <section id="tab-series" class="admin-tab-content admin-card hidden">
+        <h2 class="admin-card-title"><span>03</span> Séries &amp; Glossário</h2>
         <form id="series-form" class="series-admin-form">
           <label>Nome da série<input id="series-name" type="text" required></label>
           <label>Categoria / Gênero<input id="series-category" type="text" placeholder="Aventura, fantasia"></label>
@@ -102,6 +133,16 @@
           <p id="series-admin-status" class="message" aria-live="polite"></p>
         </form>
         <div id="admin-series-list" class="admin-series-list"></div>
+      </section>
+
+      <section id="tab-tools" class="admin-tab-content admin-card hidden">
+        <h2 class="admin-card-title"><span>04</span> Ferramentas &amp; Backup</h2>
+        <p class="tools-intro">Acesse os utilitários da biblioteca sem sair do painel.</p>
+        <div class="admin-tools-grid">
+          <article><span class="tool-icon">↻</span><h3>Traduções da biblioteca</h3><p>Enfileire traduções pendentes ou reprocese páginas identificadas como OCR.</p><button type="button" class="primary-button" data-open-admin-tools="library">Abrir biblioteca</button></article>
+          <article><span class="tool-icon">⌕</span><h3>Saúde das imagens</h3><p>Verifique capas e páginas publicadas para identificar links quebrados.</p><button type="button" class="secondary-button" data-run-admin-tool="check-image-links">Verificar links</button></article>
+          <article><span class="tool-icon">⇩</span><h3>Backup completo</h3><p>Exporte séries, episódios, páginas, balões e glossários em JSON.</p><button type="button" class="primary-button" data-run-admin-tool="export-catalog-backup">Exportar backup .json</button></article>
+        </div>
       </section>
     </section>
   </main>

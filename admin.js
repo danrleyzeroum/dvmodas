@@ -2,7 +2,7 @@
   const config = window.QIA_CONFIG;
   const client = window.supabase.createClient(config.supabaseUrl, config.supabaseAnonKey);
   const state = {
-    pages: [], comics: [], series: [], libraryGroups: [],
+    pages: [], comics: [], series: [], libraryGroups: [], libraryLoaded: false,
     sourceUrl: '', seriesTitle: '', seriesChapters: [], activeSeriesChapter: null,
     editingSeriesId: null, editingComicId: null, originalEditSeriesId: '', autoEpisodeTitle: '',
     seriesChangeToken: 0, editSeriesChangeToken: 0, returnToImportAfterSeriesSave: false,
@@ -21,6 +21,7 @@
   const seriesCols = config.columns.series;
   const GEMINI_KEY_STORAGE = 'qia-gemini-api-key';
   const SERIES_GLOSSARY_STORAGE = 'qia-series-glossary:';
+  const ADMIN_THEME_STORAGE = 'qia-public-theme';
   const PT_BR_MARKER = '{"qia_ptbr":true}';
   let toastTimer;
 
@@ -29,6 +30,9 @@
     state.hasCustomGeminiKey = Boolean($('gemini-key').value);
     state.savedGeminiKey = $('gemini-key').value;
   } catch { state.geminiStorageError = 'Não foi possível acessar o armazenamento local para a chave Gemini.'; }
+  try {
+    if (localStorage.getItem(ADMIN_THEME_STORAGE) === 'dark') document.body.classList.add('editorial-dark');
+  } catch { /* Keep the default editorial theme if local storage is unavailable. */ }
 
   function escapeHtml(value) {
     return String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
@@ -77,6 +81,23 @@
     if (!src || src.startsWith('/api/image-proxy?')) return src;
     const query = `url=${encodeURIComponent(src)}${referer ? `&referer=${encodeURIComponent(referer)}` : ''}`;
     return `/api/image-proxy?${query}`;
+  }
+  function renderComicCoverPreview() {
+    const image = $('comic-cover-preview');
+    const placeholder = $('comic-cover-preview-placeholder');
+    const src = $('comic-cover').value.trim() || state.pages[0]?.src || '';
+    image.classList.add('hidden');
+    placeholder.classList.remove('hidden');
+    image.onload = () => {
+      image.classList.remove('hidden');
+      placeholder.classList.add('hidden');
+    };
+    image.onerror = () => {
+      image.classList.add('hidden');
+      placeholder.classList.remove('hidden');
+    };
+    if (src) image.src = imageProxyUrl(src);
+    else image.removeAttribute('src');
   }
   function previewUrl(page) {
     const referer = page.referer || state.sourceUrl || '';
@@ -327,6 +348,22 @@
     node.classList.toggle('error', kind === 'error');
     node.classList.toggle('success', kind === 'success');
   }
+  function updateAdminThemeButton() {
+    const dark = document.body.classList.contains('editorial-dark');
+    $('admin-theme-toggle').innerHTML = `${dark ? '☀' : '☾'} <span>${dark ? 'Modo Claro Editorial' : 'Modo Escuro'}</span>`;
+    $('admin-theme-toggle').setAttribute('aria-label', dark ? 'Ativar modo claro editorial' : 'Ativar modo escuro');
+  }
+  function updateAdminIndicators() {
+    $('admin-series-count').textContent = `Séries: ${state.libraryLoaded ? state.series.length : '—'}`;
+    $('admin-episode-count').textContent = `Episódios publicados: ${state.libraryLoaded ? state.comics.length : '—'}`;
+    const indicator = $('admin-gemini-indicator');
+    const fixedKey = state.hasDefaultGeminiKey;
+    indicator.classList.toggle('is-ready', fixedKey);
+    indicator.classList.toggle('is-pending', !fixedKey);
+    indicator.textContent = fixedKey
+      ? 'Chave Fixa do Gemini ativa'
+      : state.hasCustomGeminiKey ? 'Gemini: chave local ativa' : 'Chave Fixa do Gemini não detectada';
+  }
   function renderGeminiKeyStatus() {
     const enteredKey = $('gemini-key').value.trim();
     const hasUnsavedKey = Boolean(enteredKey) && enteredKey !== state.savedGeminiKey;
@@ -356,6 +393,7 @@
     } else {
       setGeminiKeyStatus('Verificando chave Gemini do servidor…');
     }
+    updateAdminIndicators();
   }
   async function loadGeminiStatus() {
     try {
@@ -381,6 +419,7 @@
   function setLoggedIn(session) {
     $('login-panel').classList.toggle('hidden', Boolean(session));
     $('dashboard').classList.toggle('hidden', !session);
+    $('admin-tabs').classList.toggle('hidden', !session);
     if (session) loadLibrary().catch((error) => status('library-status', error.message, true));
   }
   async function verifySession() {
@@ -452,17 +491,29 @@
   $('comic-edit-modal').addEventListener('click', (event) => {
     if (event.target === $('comic-edit-modal')) closeComicEdit();
   });
-  $('sign-out').addEventListener('click', async () => {
+  $('admin-sign-out').addEventListener('click', async () => {
     const { error } = await client.auth.signOut();
     if (error) { toast(`Não foi possível sair: ${error.message}`); return; }
     setLoggedIn(null);
   });
   client.auth.onAuthStateChange((_event, session) => setLoggedIn(session));
   loadGeminiStatus();
+  updateAdminThemeButton();
+  updateAdminIndicators();
+  $('admin-theme-toggle').addEventListener('click', () => {
+    document.body.classList.toggle('editorial-dark');
+    updateAdminThemeButton();
+    try { localStorage.setItem(ADMIN_THEME_STORAGE, document.body.classList.contains('editorial-dark') ? 'dark' : 'light'); }
+    catch (error) { toast(`Não foi possível salvar o tema neste navegador: ${error.message}`); }
+  });
 
   function activateAdminTab(name) {
-    document.querySelectorAll('.tab').forEach((tab) => tab.classList.toggle('active', tab.dataset.tab === name));
-    ['import', 'library', 'series'].forEach((tabName) => {
+    document.querySelectorAll('.tab').forEach((tab) => {
+      const active = tab.dataset.tab === name;
+      tab.classList.toggle('active', active);
+      tab.setAttribute('aria-pressed', String(active));
+    });
+    ['import', 'library', 'series', 'tools'].forEach((tabName) => {
       $(`tab-${tabName}`).classList.toggle('hidden', tabName !== name);
     });
     if (name === 'library' || name === 'series') {
@@ -471,6 +522,14 @@
   }
   document.querySelectorAll('.tab').forEach((tab) => tab.addEventListener('click', () => {
     activateAdminTab(tab.dataset.tab);
+  }));
+  document.querySelectorAll('[data-open-admin-tools]').forEach((button) => button.addEventListener('click', () => {
+    activateAdminTab(button.dataset.openAdminTools);
+  }));
+  document.querySelectorAll('[data-run-admin-tool]').forEach((button) => button.addEventListener('click', () => {
+    const action = $(button.dataset.runAdminTool);
+    if (action && !action.disabled) action.click();
+    if (action?.disabled) toast('A ferramenta está ocupada no momento.');
   }));
   function getSeriesById(id) {
     return state.series.find((series) => String(series[seriesCols.id]) === String(id));
@@ -532,6 +591,7 @@
     if (!state.series.some((item) => String(item[seriesCols.id]) === String(series[seriesCols.id]))) {
       state.series.push(series);
     }
+    updateAdminIndicators();
     renderSeriesSelect('comic-series', series[seriesCols.id]);
     renderSeriesSelect('edit-comic-series');
     renderSeriesManagement();
@@ -1124,6 +1184,7 @@
   ['comic-title', 'comic-cover', 'comic-synopsis'].forEach((id) => {
     $(id).addEventListener('input', () => saveActiveChapterDraft(true));
   });
+  $('comic-cover').addEventListener('input', renderComicCoverPreview);
   $('comic-ptbr').addEventListener('change', () => saveActiveChapterDraft(true));
   $('scan-page').addEventListener('click', async () => {
     const url = $('source-url').value.trim();
@@ -1259,6 +1320,7 @@
       renderPages();
       saveActiveChapterDraft(true);
     }));
+    renderComicCoverPreview();
   }
   async function translate(text, signal) {
     const chunks = [];
@@ -2126,7 +2188,7 @@
     $('admin-library').innerHTML = state.libraryGroups.map((group, groupIndex) => `
       <section class="admin-library-group">
         <header class="admin-library-heading">
-          <div><strong>${escapeHtml(group.name)}</strong><span>${group.comics.length} ${group.comics.length === 1 ? 'episódio' : 'episódios'}</span></div>
+          <div><strong>${escapeHtml(group.name)}</strong><span>${group.comics.length} ${group.comics.length === 1 ? 'episódio' : 'episódios'}${group.series ? ` · <span class="admin-series-status-badge ${displaySeriesStatus(group.series[seriesCols.status]) === 'Completo' ? 'complete' : ''}">${displaySeriesStatus(group.series[seriesCols.status])}</span>` : ''}</span></div>
           <div class="admin-library-actions">
             ${group.series ? `<button type="button" data-add-series-episode="${escapeHtml(group.series[seriesCols.id])}">+ Adicionar episódio</button><button type="button" data-edit-series="${escapeHtml(group.series[seriesCols.id])}">Editar série</button>` : ''}
             ${group.key !== 'unassigned' && group.comics.length ? `<button type="button" data-standardize="${groupIndex}">Padronizar nomes (Episódio 1, 2, 3...)</button>` : ''}
@@ -2138,12 +2200,12 @@
           const order = comic[comicCols.episodeOrder];
           const category = comic[comicCols.category] || comic.category || '';
           return `<article class="admin-comic">
-            ${cover ? `<img loading="lazy" src="${escapeHtml(imageProxyUrl(cover))}" alt="" onerror="this.remove()">` : ''}
+            ${cover ? `<img loading="lazy" src="${escapeHtml(imageProxyUrl(cover))}" alt="" onerror="this.remove()">` : '<div class="admin-comic-cover-placeholder" aria-hidden="true">▧</div>'}
             <div class="admin-comic-info"><strong>${escapeHtml(title)}</strong><span>${order ? `Episódio ${escapeHtml(order)} · ` : ''}${escapeHtml(category)}</span>${state.brokenImageComics.has(String(comic.id)) ? '<span class="broken-image-badge">Imagem quebrada</span>' : ''}</div>
             <button type="button" data-edit-comic="${escapeHtml(comic.id)}">Editar</button>
             <button type="button" data-read="${escapeHtml(comic.id)}">Abrir no leitor</button>
             <button type="button" data-pdf="${escapeHtml(comic.id)}">Baixar PDF</button>
-            <button type="button" data-retranslate-comic="${escapeHtml(comic.id)}">Re-traduzir páginas OCR com Gemini</button>
+            <button type="button" data-retranslate-comic="${escapeHtml(comic.id)}">Re-traduzir OCR com Gemini</button>
             <button type="button" class="delete-comic" data-delete="${escapeHtml(comic.id)}">Excluir</button>
           </article>`;
         }).join('')}
@@ -2181,6 +2243,8 @@
     if (seriesResult.error) throw seriesResult.error;
     state.comics = (comicsResult.data || []).sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
     state.series = seriesResult.data || [];
+    state.libraryLoaded = true;
+    updateAdminIndicators();
     renderSeriesSelect('comic-series');
     if (previousSeriesSelection && !$('comic-series').value) $('episode-order').value = '';
     renderSeriesSelect('edit-comic-series');
