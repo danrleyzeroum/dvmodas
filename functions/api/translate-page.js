@@ -125,7 +125,7 @@ export async function onRequestPost({ request, env }) {
           'X-goog-api-key': apiKey
         },
         body: geminiRequestBody,
-        signal: AbortSignal.timeout(35000)
+        signal: AbortSignal.timeout(45000)
       });
       if (geminiResponse.ok || ![404, 429, 503].includes(geminiResponse.status) || modelIndex === GEMINI_MODELS.length - 1) break;
       await geminiResponse.body?.cancel();

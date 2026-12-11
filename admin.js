@@ -7,6 +7,7 @@
     editingSeriesId: null, editingComicId: null, originalEditSeriesId: '', autoEpisodeTitle: '',
     seriesChangeToken: 0, editSeriesChangeToken: 0, returnToImportAfterSeriesSave: false,
     libraryTranslationStop: false, brokenImageComics: new Set(), visualEditPageIndex: null,
+    activeTranslation: null,
     selectedVisualBalloonIndex: null, createVisualBalloon: false,
     hasDefaultGeminiKey: false, hasCustomGeminiKey: false, geminiStatusLoaded: false,
     geminiStatusError: '', geminiStorageError: '', savedGeminiKey: ''
@@ -94,6 +95,54 @@
     node.classList.toggle('error', Boolean(isError));
     node.classList.toggle('success', Boolean(text && !isError && /sucesso/i.test(text)));
   }
+  function startTranslationProgress(total, engine) {
+    if (state.activeTranslation && !state.activeTranslation.controller.signal.aborted) return null;
+    const active = { controller: new AbortController(), total: Math.max(1, total), completed: 0 };
+    state.activeTranslation = active;
+    const panel = $('translation-progress-panel');
+    panel.classList.remove('hidden', 'ocr', 'complete', 'error');
+    $('cancel-translation').disabled = false;
+    updateTranslationProgress('Preparando tradução...', 0, engine, active);
+    return active;
+  }
+  function updateTranslationProgress(message, pageFraction = 0, engine = 'gemini', active = state.activeTranslation) {
+    if (!active || active !== state.activeTranslation) return;
+    const percent = Math.max(0, Math.min(100, Math.round(
+      ((active.completed + Math.max(0, Math.min(1, pageFraction))) / active.total) * 100
+    )));
+    const panel = $('translation-progress-panel');
+    panel.classList.toggle('ocr', engine === 'ocr');
+    $('translation-progress-label').textContent = message;
+    $('translation-progress-percent').textContent = `${percent}%`;
+    $('translation-progress-fill').style.width = `${percent}%`;
+    const track = panel.querySelector('[role="progressbar"]');
+    track.setAttribute('aria-valuenow', String(percent));
+  }
+  function completeTranslationProgress(message, kind = 'complete', active = state.activeTranslation) {
+    if (!active || active !== state.activeTranslation) return;
+    const panel = $('translation-progress-panel');
+    panel.classList.remove('ocr', 'complete', 'error');
+    panel.classList.add(kind);
+    $('translation-progress-label').textContent = message;
+    if (kind === 'complete') {
+      $('translation-progress-percent').textContent = '100%';
+      $('translation-progress-fill').style.width = '100%';
+      panel.querySelector('[role="progressbar"]').setAttribute('aria-valuenow', '100');
+    }
+    $('cancel-translation').disabled = true;
+    state.activeTranslation = null;
+  }
+  function throwIfTranslationCancelled(signal) {
+    if (signal?.aborted) throw new DOMException('Tradução cancelada.', 'AbortError');
+  }
+  function cancelTranslation() {
+    const active = state.activeTranslation;
+    if (!active) return;
+    active.controller.abort();
+    $('cancel-translation').disabled = true;
+    $('translation-progress-label').textContent = 'Cancelando tradução...';
+  }
+  $('cancel-translation').addEventListener('click', cancelTranslation);
   function setGeminiKeyStatus(text, kind = '') {
     const node = $('gemini-key-status');
     node.textContent = text;
@@ -1033,7 +1082,7 @@
       saveActiveChapterDraft(true);
     }));
   }
-  async function translate(text) {
+  async function translate(text, signal) {
     const chunks = [];
     for (const paragraph of String(text).split(/\r?\n/)) {
       let chunk = '';
@@ -1055,8 +1104,9 @@
 
     const translatedChunks = [];
     for (const chunk of chunks) {
+      throwIfTranslationCancelled(signal);
       const endpoint = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(chunk)}&langpair=en|pt-BR`;
-      const response = await fetch(endpoint);
+      const response = await fetch(endpoint, { signal });
       if (!response.ok) throw new Error(`MyMemory respondeu ${response.status}`);
       const data = await response.json();
       const responseText = JSON.stringify(data);
@@ -1171,11 +1221,14 @@
     }).filter((block) => block && block.text && block.box_2d[2] > block.box_2d[0] && block.box_2d[3] > block.box_2d[1])
       .sort((a, b) => a.box_2d[0] - b.box_2d[0] || a.box_2d[1] - b.box_2d[1]);
   }
-  async function translateBalloonsWithOcr(page, pageNumber, pageCount) {
+  async function translateBalloonsWithOcr(page, pageNumber, pageCount, progressId = 'publish-status', signal, onProgress) {
+    throwIfTranslationCancelled(signal);
     if (!window.Tesseract?.createWorker) throw new Error('Tesseract.js não carregou. Verifique sua conexão e tente novamente.');
-    const imageResponse = await fetch(imageProxyUrl(page.src, page.referer));
+    onProgress?.(`Preparando imagem da página ${pageNumber}/${pageCount} para OCR...`, 0, 'ocr');
+    const imageResponse = await fetch(imageProxyUrl(page.src, page.referer), { signal });
     if (!imageResponse.ok) throw new Error(`Não foi possível carregar a imagem (${imageResponse.status}).`);
     const imageBlob = await imageResponse.blob();
+    throwIfTranslationCancelled(signal);
     const bitmap = await createImageBitmap(imageBlob);
     try {
       const scaleFactor = bitmap.width < 1600 ? 2 : 1;
@@ -1200,31 +1253,58 @@
       const worker = await window.Tesseract.createWorker('eng', 1, {
         logger: (progress) => {
           if (progress.status === 'recognizing text') {
-            status('publish-status', `OCR gratuito: analisando página ${pageNumber} de ${pageCount} (${Math.round((progress.progress || 0) * 100)}%)…`);
+            const percent = Math.round((progress.progress || 0) * 85);
+            const message = `Executando OCR local na página ${pageNumber}/${pageCount} (${percent}%)...`;
+            status(progressId, message);
+            onProgress?.(message, percent / 100, 'ocr');
           }
         }
       });
+      let workerTerminated = false;
+      const terminateWorker = () => {
+        if (workerTerminated) return Promise.resolve();
+        workerTerminated = true;
+        return worker.terminate();
+      };
+      const terminateOnAbort = () => { void terminateWorker(); };
+      signal?.addEventListener('abort', terminateOnAbort, { once: true });
       try {
         await worker.setParameters({ tessedit_pageseg_mode: '11' });
+        throwIfTranslationCancelled(signal);
         const recognition = await worker.recognize(canvas);
         const blocks = groupOcrWords(recognition.data?.words, bitmap.width, bitmap.height, scaleFactor);
         const balloons = [];
-        for (const block of blocks) {
+        for (let index = 0; index < blocks.length; index++) {
+          throwIfTranslationCancelled(signal);
+          const block = blocks[index];
+          const percent = 85 + Math.round((index / Math.max(1, blocks.length)) * 15);
+          const message = `Traduzindo texto OCR da página ${pageNumber}/${pageCount} (${percent}%)...`;
+          status(progressId, message);
+          onProgress?.(message, percent / 100, 'ocr');
           balloons.push({
             box_2d: block.box_2d,
             original: block.text,
-            translated: await translate(block.text)
+            translated: await translate(block.text, signal)
           });
+          const translatedPercent = 85 + Math.round(((index + 1) / Math.max(1, blocks.length)) * 15);
+          const translatedMessage = `Traduzindo texto OCR da página ${pageNumber}/${pageCount} (${translatedPercent}%)...`;
+          status(progressId, translatedMessage);
+          onProgress?.(translatedMessage, translatedPercent / 100, 'ocr');
         }
+        throwIfTranslationCancelled(signal);
+        onProgress?.(`OCR concluído na página ${pageNumber}/${pageCount}.`, 1, 'ocr');
         return balloons;
       } finally {
-        await worker.terminate();
+        signal?.removeEventListener('abort', terminateOnAbort);
+        await terminateWorker();
       }
     } finally {
       bitmap.close();
     }
   }
-  async function geminiImageData(page) {
+  async function geminiImageData(page, pageNumber, pageCount, signal, onProgress) {
+    throwIfTranslationCancelled(signal);
+    onProgress?.(`Preparando imagem da página ${pageNumber}/${pageCount}...`, 0, 'gemini');
     const pageIndex = state.pages.indexOf(page);
     const preview = pageIndex >= 0
       ? $('import-pages').querySelector(`.page-item[data-index="${pageIndex}"] .page-preview`)
@@ -1232,7 +1312,7 @@
     let source = preview?.complete && preview.naturalWidth && preview.naturalHeight ? preview : null;
     let bitmap;
     if (!source) {
-      const response = await fetch(imageProxyUrl(page.src, page.referer));
+      const response = await fetch(imageProxyUrl(page.src, page.referer), { signal });
       if (!response.ok) throw new Error(`Não foi possível preparar a imagem para o Gemini (${response.status}).`);
       bitmap = await createImageBitmap(await response.blob());
       source = bitmap;
@@ -1242,7 +1322,7 @@
       const sourceWidth = source.naturalWidth || source.width;
       const sourceHeight = source.naturalHeight || source.height;
       if (!sourceWidth || !sourceHeight) throw new Error('A imagem da página não possui dimensões válidas.');
-      const scale = Math.min(1, 1600 / Math.max(sourceWidth, sourceHeight));
+      const scale = Math.min(1, 1200 / Math.max(sourceWidth, sourceHeight));
       const canvas = document.createElement('canvas');
       canvas.width = Math.max(1, Math.round(sourceWidth * scale));
       canvas.height = Math.max(1, Math.round(sourceHeight * scale));
@@ -1251,70 +1331,113 @@
       context.fillStyle = '#fff';
       context.fillRect(0, 0, canvas.width, canvas.height);
       context.drawImage(source, 0, 0, canvas.width, canvas.height);
-      return canvas.toDataURL('image/jpeg', 0.85);
+      throwIfTranslationCancelled(signal);
+      onProgress?.(`Imagem da página ${pageNumber}/${pageCount} pronta para o Gemini.`, 0.1, 'gemini');
+      return canvas.toDataURL('image/jpeg', 0.82);
     } finally {
       bitmap?.close();
     }
   }
-  function wait(milliseconds) {
-    return new Promise((resolve) => setTimeout(resolve, milliseconds));
+  function wait(milliseconds, signal) {
+    throwIfTranslationCancelled(signal);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        signal?.removeEventListener('abort', cancel);
+        resolve();
+      }, milliseconds);
+      const cancel = () => {
+        clearTimeout(timer);
+        reject(new DOMException('Tradução cancelada.', 'AbortError'));
+      };
+      signal?.addEventListener('abort', cancel, { once: true });
+    });
   }
-  async function translatePageWithFallback(page, apiKey, pageNumber, pageCount, progressId = 'publish-status', glossary) {
+  async function translatePageWithFallback(page, apiKey, pageNumber, pageCount, progressId = 'publish-status', glossary, signal, onProgress) {
     let geminiError = null;
     try {
-      const balloons = await translateBalloonsWithGemini(page, apiKey, pageNumber, pageCount, progressId, glossary);
+      const balloons = await translateBalloonsWithGemini(page, apiKey, pageNumber, pageCount, progressId, glossary, signal, onProgress, true);
       return { balloons, engine: 'gemini' };
     } catch (error) {
+      if (signal?.aborted || error.name === 'AbortError') throw error;
       geminiError = error;
     }
 
     const attempts = geminiError.attempts || 1;
     const geminiReason = geminiError.message || 'erro desconhecido';
-    status(progressId, `Página ${pageNumber}: Gemini falhou após ${attempts} tentativa(s). Motivo: ${geminiReason}. Tentando OCR gratuito…`);
+    const ocrMessage = `Gemini falhou após ${attempts} tentativa(s) na página ${pageNumber}; executando OCR local...`;
+    status(progressId, `${ocrMessage} Motivo: ${geminiReason}`);
+    onProgress?.(ocrMessage, 0, 'ocr');
     try {
-      const balloons = await translateBalloonsWithOcr(page, pageNumber, pageCount);
+      const balloons = await translateBalloonsWithOcr(page, pageNumber, pageCount, progressId, signal, onProgress);
       status(progressId, `Página ${pageNumber}: Gemini falhou após ${attempts} tentativa(s) (${geminiReason}) — traduzida com OCR.`);
       return { balloons, engine: 'ocr', geminiError: geminiReason };
     } catch (ocrError) {
+      if (signal?.aborted || ocrError.name === 'AbortError') throw ocrError;
       throw new Error(`Gemini: ${geminiError.message}; OCR: ${ocrError.message}`);
     }
   }
-  async function translateBalloonsWithGemini(page, apiKey, pageNumber, pageCount, progressId = 'publish-status', glossary) {
-    const retryDelays = [4000, 8000, 14000];
-    const imageData = await geminiImageData(page);
+  async function translateBalloonsWithGemini(page, apiKey, pageNumber, pageCount, progressId = 'publish-status', glossary, signal, onProgress, willFallbackToOcr = false) {
+    const retryDelays = [3000, 6000, 10000];
+    const imageData = await geminiImageData(page, pageNumber, pageCount, signal, onProgress);
     const seriesGlossary = glossary === undefined ? getSeriesGlossary($('comic-series').value) : glossary;
     for (let attempt = 1; attempt <= 3; attempt++) {
-      const response = await fetch('/api/translate-page', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ imageData, apiKey, glossary: seriesGlossary })
-      });
+      throwIfTranslationCancelled(signal);
+      const attemptMessage = `Tentativa ${attempt}/3 no Gemini para página ${pageNumber}...`;
+      status(progressId, `Enviando página ${pageNumber}/${pageCount} para o Gemini (IA)... ${attempt === 1 ? '' : attemptMessage}`);
+      onProgress?.(attempt === 1 ? `Enviando página ${pageNumber}/${pageCount} para o Gemini (IA)...` : attemptMessage, 0.1, 'gemini');
+      let response;
+      try {
+        response = await fetch('/api/translate-page', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ imageData, apiKey, glossary: seriesGlossary }),
+          signal
+        });
+      } catch (error) {
+        if (signal?.aborted || error.name === 'AbortError') throw error;
+        const retryable = /timeout|timed out|aborted/i.test(error.message || '');
+        if (retryable) {
+          const delay = retryDelays[attempt - 1];
+          const nextAction = attempt < 3 ? `nova tentativa ${attempt + 1}/3` : willFallbackToOcr ? 'iniciando OCR' : 'encerrando sem OCR';
+          const message = `Timeout no Gemini para página ${pageNumber}; ${nextAction} em ${delay / 1000}s...`;
+          status(progressId, message);
+          onProgress?.(message, 0.1, 'gemini');
+          await wait(delay, signal);
+          if (attempt < 3) continue;
+        }
+        error.attempts = attempt;
+        throw error;
+      }
       let payload;
       try { payload = await response.json(); }
       catch { /* Non-JSON errors still use the HTTP status below. */ }
       const result = payload && typeof payload === 'object' ? payload : {};
       if (!response.ok) {
         const message = result.error || `Gemini respondeu HTTP ${response.status}.`;
-        const retryable = [429, 503].includes(response.status);
+        const retryable = [429, 502, 503].includes(response.status) || /timeout|timed out|operation was aborted/i.test(message);
+        if (retryable) {
+          const delay = retryDelays[attempt - 1];
+          const nextAction = attempt < 3 ? `tentativa ${attempt + 1}/3` : willFallbackToOcr ? 'iniciando OCR' : 'encerrando sem OCR';
+          const retryMessage = `HTTP ${response.status} / timeout no Gemini para página ${pageNumber}; ${nextAction} em ${delay / 1000}s...`;
+          status(progressId, retryMessage);
+          onProgress?.(retryMessage, 0.1, 'gemini');
+          await wait(delay, signal);
+        }
         if (retryable && attempt < 3) {
-          status(progressId, `Página ${pageNumber} de ${pageCount}: servidor ocupado (HTTP ${response.status}), tentando novamente (${attempt + 1}/3)…`);
-          await wait(retryDelays[attempt - 1]);
           continue;
         }
         const failure = new Error(`${message} (HTTP ${response.status})`);
         failure.attempts = attempt;
-        if (retryable) {
-          status(progressId, `Página ${pageNumber} de ${pageCount}: tentativa ${attempt}/3 falhou; aguardando antes do OCR…`);
-          await wait(retryDelays[2]);
-        }
         throw failure;
       }
       if (!Array.isArray(result.balloons)) throw new Error('Resposta da IA sem lista de balões.');
+      onProgress?.(`Página ${pageNumber}/${pageCount} traduzida com Gemini.`, 1, 'gemini');
       return result.balloons;
     }
     throw new Error('Gemini excedeu o limite de tentativas.');
   }
   async function translateSinglePage(index, button, engine) {
+    if (state.activeTranslation) return;
     const apiKey = $('gemini-key').value.trim();
     const page = state.pages[index];
     if (isPagePtBr(page)) {
@@ -1322,13 +1445,26 @@
       return;
     }
     const pageButtons = [...button.closest('.page-controls').querySelectorAll('button')];
+    const active = startTranslationProgress(1, engine);
+    if (!active) return;
+    const signal = active.controller.signal;
+    const originalButtonText = button.textContent;
     pageButtons.forEach((actionButton) => { actionButton.disabled = true; });
+    button.classList.add('is-translating');
+    button.setAttribute('aria-busy', 'true');
+    button.innerHTML = `<span class="translation-spinner" aria-hidden="true"></span>${engine === 'gemini' ? 'Traduzindo com IA...' : 'Lendo OCR 0%...'}`;
     setSeriesOpenButtonsDisabled(true);
     try {
       status('publish-status', `Traduzindo a página ${index + 1} com ${engine === 'gemini' ? 'Gemini' : 'OCR gratuito'}…`);
+      const report = (message, fraction, progressEngine) => {
+        updateTranslationProgress(message, fraction, progressEngine, active);
+        if (engine === 'ocr' || progressEngine === 'ocr') {
+          button.innerHTML = `<span class="translation-spinner" aria-hidden="true"></span>Lendo OCR ${Math.round(fraction * 100)}%...`;
+        }
+      };
       const balloons = engine === 'gemini'
-        ? await translateBalloonsWithGemini(page, apiKey, index + 1, state.pages.length)
-        : await translateBalloonsWithOcr(page, index + 1, state.pages.length);
+        ? await translateBalloonsWithGemini(page, apiKey, index + 1, state.pages.length, 'publish-status', undefined, signal, report)
+        : await translateBalloonsWithOcr(page, index + 1, state.pages.length, 'publish-status', signal, report);
       page.balloons = balloons;
       page.balloonMode = true;
       page.engine = engine;
@@ -1336,10 +1472,17 @@
       saveActiveChapterDraft(true);
       renderPages();
       status('publish-status', `Página ${index + 1} traduzida com ${engine === 'gemini' ? 'Gemini' : 'OCR gratuito'}.`);
+      active.completed = 1;
+      completeTranslationProgress('Tradução concluída.', 'complete', active);
     } catch (error) {
-      status('publish-status', `Falha ao traduzir a página ${index + 1}: ${error.message}`, true);
+      const cancelled = signal.aborted || error.name === 'AbortError';
+      status('publish-status', cancelled ? 'Tradução cancelada.' : `Falha ao traduzir a página ${index + 1}: ${error.message}`, !cancelled);
+      completeTranslationProgress(cancelled ? 'Tradução cancelada.' : `Erro na página ${index + 1}: ${error.message}`, cancelled ? 'error' : 'error', active);
     } finally {
+      button.classList.remove('is-translating');
+      button.removeAttribute('aria-busy');
       pageButtons.forEach((actionButton) => { if (actionButton.isConnected) actionButton.disabled = false; });
+      if (button.isConnected) button.textContent = originalButtonText;
       setSeriesOpenButtonsDisabled(false);
     }
   }
@@ -1391,6 +1534,7 @@
     }
   });
   async function runBalloonTranslation(engine) {
+    if (state.activeTranslation) return;
     const apiKey = engine === 'gemini' ? $('gemini-key').value.trim() : '';
     if (!state.pages.length) { status('publish-status', 'Adicione ao menos uma página antes de traduzir.', true); return; }
     const pages = state.pages.map((page, index) => ({ page, index }))
@@ -1400,6 +1544,9 @@
       status('publish-status', 'Todas as páginas já têm balões traduzidos ou estão marcadas como pt-BR.');
       return;
     }
+    const active = startTranslationProgress(pages.length, engine);
+    if (!active) return;
+    const signal = active.controller.signal;
     const buttons = [$('translate-balloon-gemini'), $('translate-balloon-ocr')];
     const pageButtons = [...document.querySelectorAll('[data-action="translate-gemini"], [data-action="translate-ocr"]')];
     buttons.forEach((button) => { button.disabled = true; });
@@ -1411,12 +1558,20 @@
     let ocrPages = 0;
     try {
       for (let workIndex = 0; workIndex < pages.length; workIndex++) {
-        if (workIndex > 0) await wait(3000);
+        if (signal.aborted) break;
+        if (workIndex > 0) await wait(3000, signal);
         const { page, index } = pages[workIndex];
+        const report = (message, fraction, progressEngine) => {
+          status('publish-status', message);
+          updateTranslationProgress(message, fraction, progressEngine, active);
+        };
         try {
           let balloons;
           if (engine === 'gemini') {
-            const result = await translatePageWithFallback(page, apiKey, index + 1, state.pages.length, 'publish-status', getSeriesGlossary($('comic-series').value));
+            const result = await translatePageWithFallback(
+              page, apiKey, index + 1, state.pages.length, 'publish-status',
+              getSeriesGlossary($('comic-series').value), signal, report
+            );
             balloons = result.balloons;
             page.engine = result.engine;
             if (result.engine === 'gemini') geminiPages++;
@@ -1425,8 +1580,10 @@
               fallbackReasons.push(`Página ${index + 1}: ${result.geminiError}`);
             }
           } else {
-            status('publish-status', `Traduzindo com OCR gratuito — página ${index + 1} de ${state.pages.length}…`);
-            balloons = await translateBalloonsWithOcr(page, index + 1, state.pages.length);
+            const message = `Executando OCR local na página ${index + 1}/${state.pages.length}...`;
+            status('publish-status', message);
+            report(message, 0, 'ocr');
+            balloons = await translateBalloonsWithOcr(page, index + 1, state.pages.length, 'publish-status', signal, report);
             page.engine = 'ocr';
             ocrPages++;
           }
@@ -1435,7 +1592,13 @@
           page.pt = serializePageTranslation(page);
           saveActiveChapterDraft(true);
         } catch (error) {
+          if (signal.aborted || error.name === 'AbortError') break;
           failures.push(`Página ${index + 1}: ${error.message}`);
+        } finally {
+          if (!signal.aborted) {
+            active.completed = workIndex + 1;
+            updateTranslationProgress(`Página ${index + 1}/${state.pages.length} concluída.`, 0, engine, active);
+          }
         }
       }
       renderPages();
@@ -1446,9 +1609,19 @@
       if (failures.length) {
         status('publish-status', `${count ? `${count} página(s) traduzida(s): ${label}. ` : ''}${fallbackReasons.length ? `Falhas Gemini: ${fallbackReasons.join(' | ')}. ` : ''}${skipped ? `${skipped} página(s) ignorada(s). ` : ''}Falhas: ${failures.join(' | ')}`, true);
       } else {
-        status('publish-status', `${count} página(s) traduzida(s): ${label}. ${fallbackReasons.length ? `Motivos do fallback Gemini→OCR: ${fallbackReasons.join(' | ')}. ` : ''}${skipped ? `${skipped} página(s) já traduzida(s) ou pt-BR ignorada(s). ` : ''}Revise e edite os textos antes de publicar.`);
-        toast(engine === 'gemini' ? `Gemini e OCR: ${count} página(s) traduzida(s).` : `OCR: ${count} página(s) traduzida(s).`);
+        status('publish-status', `${count} página(s) traduzida(s): ${label}. ${fallbackReasons.length ? `Motivos do fallback Gemini→OCR: ${fallbackReasons.join(' | ')}. ` : ''}${skipped ? `${skipped} página(s) já traduzida(s) ou pt-BR ignorada(s). ` : ''}${signal.aborted ? 'Tradução cancelada.' : 'Revise e edite os textos antes de publicar.'}`);
+        if (!signal.aborted) toast(engine === 'gemini' ? `Gemini e OCR: ${count} página(s) traduzida(s).` : `OCR: ${count} página(s) traduzida(s).`);
       }
+      completeTranslationProgress(
+        signal.aborted ? `Tradução cancelada após ${active.completed} de ${pages.length} página(s).` :
+          failures.length ? `Tradução finalizada com ${failures.length} falha(s).` : 'Tradução concluída.',
+        signal.aborted || failures.length ? 'error' : 'complete',
+        active
+      );
+    } catch (error) {
+      const cancelled = signal.aborted || error.name === 'AbortError';
+      status('publish-status', cancelled ? 'Tradução cancelada.' : `Falha na tradução: ${error.message}`, !cancelled);
+      completeTranslationProgress(cancelled ? `Tradução cancelada após ${active.completed} de ${pages.length} página(s).` : `Falha na tradução: ${error.message}`, 'error', active);
     } finally {
       buttons.forEach((button) => { button.disabled = false; });
       pageButtons.forEach((button) => { if (button.isConnected) button.disabled = false; });

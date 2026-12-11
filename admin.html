@@ -81,6 +81,13 @@
         <div class="pages-heading"><h3>Páginas <span id="page-count" class="count-pill">0</span></h3><span>Arraste para reordenar não disponível; use os controles de ordem.</span></div>
         <div id="import-pages" class="import-pages"></div>
         <div class="form-actions"><button id="translate-all" class="secondary-button">Traduzir textos (EN → pt-BR)</button><button id="translate-balloon-gemini" class="secondary-button">Traduzir com Gemini (IA)</button><button id="translate-balloon-ocr" class="secondary-button">Traduzir com OCR (Grátis)</button><button id="download-local" class="secondary-button">Baixar PDF localmente</button><button id="publish-comic" class="primary-button">Publicar no site</button></div>
+        <div id="translation-progress-panel" class="translation-progress hidden" aria-live="polite">
+          <div class="translation-progress-heading"><span id="translation-progress-label">Preparando tradução...</span><span id="translation-progress-percent">0%</span></div>
+          <div class="translation-progress-track" role="progressbar" aria-label="Progresso da tradução" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+            <div id="translation-progress-fill" class="translation-progress-fill"></div>
+          </div>
+          <button id="cancel-translation" type="button" class="secondary-button">Cancelar tradução</button>
+        </div>
         <p id="publish-status" class="message" aria-live="polite"></p>
       </section>
 
