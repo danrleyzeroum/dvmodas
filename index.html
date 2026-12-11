@@ -19,23 +19,46 @@
     <a class="brand" href="./" aria-label="Quadrinhos IA, início"><span class="brand-mark">Q</span><span>Quadrinhos <b>IA</b></span></a>
     <div class="header-tools">
       <label class="search-box"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Buscar título ou série..." aria-label="Buscar por título ou série"></label>
-      <select id="category-filter" aria-label="Filtrar por gênero ou categoria"><option value="">Todos os gêneros</option></select>
       <a class="admin-link" href="admin.html">Admin <span aria-hidden="true">↗</span></a>
     </div>
   </header>
 
   <main class="main-content">
-    <section class="hero">
-      <div class="hero-copy">
-        <p class="eyebrow"><span class="live-dot"></span> SUA PRÓXIMA HISTÓRIA COMEÇA AQUI</p>
-        <h1>Um universo de<br><span>histórias ilustradas.</span></h1>
-        <p>Descubra quadrinhos, mergulhe em novas aventuras e leia no seu ritmo.</p>
-      </div>
-      <div class="hero-art" aria-hidden="true"><div class="hero-orbit"></div><div class="hero-card hero-card-back">HQ<br><b>∞</b></div><div class="hero-card hero-card-front"><span>LEIA<br>SEM<br>LIMITES</span><i>✦</i></div></div>
+      <section class="hero hero-carousel" aria-label="Séries em destaque">
+        <div id="hero-slides" class="hero-slides" aria-live="polite"></div>
+        <div class="hero-carousel-controls">
+          <button id="hero-previous" type="button" class="hero-arrow" aria-label="Série anterior">‹</button>
+          <div id="hero-dots" class="hero-dots" aria-label="Selecionar série em destaque"></div>
+          <button id="hero-next" type="button" class="hero-arrow" aria-label="Próxima série">›</button>
+        </div>
+    </section>
+
+    <section id="continue-reading" class="continue-reading hidden" aria-labelledby="continue-reading-title">
+      <div class="section-heading"><div><p class="eyebrow">RETOME SUA LEITURA</p><h2 id="continue-reading-title">Continuar lendo</h2></div></div>
+      <article class="continue-reading-card">
+        <img id="continue-reading-cover" alt="">
+        <div><strong id="continue-reading-name"></strong><span id="continue-reading-position" class="comic-meta"></span></div>
+        <button id="continue-reading-button" type="button" class="primary-button">Continuar</button>
+      </article>
+    </section>
+
+    <section id="recent-episodes" class="recent-episodes hidden" aria-labelledby="recent-episodes-title">
+      <div class="section-heading"><div><p class="eyebrow">CHEGARAM AGORA</p><h2 id="recent-episodes-title">Adicionados recentemente</h2></div></div>
+      <div id="recent-episodes-list" class="recent-episodes-list"></div>
     </section>
 
     <section class="library-section">
       <div class="section-heading"><div><p class="eyebrow">A BIBLIOTECA</p><h2>Explore os quadrinhos</h2></div><span id="comic-count" class="count-pill">Carregando…</span></div>
+      <div class="catalog-toolbar">
+        <div id="catalog-quick-filters" class="catalog-quick-filters" role="group" aria-label="Filtros do catálogo"></div>
+        <label class="catalog-sort-label">Ordenar
+          <select id="catalog-sort" aria-label="Ordenar catálogo">
+            <option value="recent">Mais recentes</option>
+            <option value="az">A–Z</option>
+            <option value="episodes">Mais episódios</option>
+          </select>
+        </label>
+      </div>
       <div id="comic-grid" class="comic-grid" aria-live="polite"></div>
       <p id="empty-state" class="empty-state hidden">Nenhum quadrinho encontrado. Tente outra busca ou volte mais tarde.</p>
       <p id="load-error" class="message error hidden"></p>
@@ -50,9 +73,13 @@
         <button id="zoom-out" class="reader-button" aria-label="Diminuir zoom">−</button>
         <button id="zoom-in" class="reader-button" aria-label="Aumentar zoom">+</button>
         <button id="reader-mode" class="reader-button">Página única</button>
+        <button id="reader-autoscroll" class="reader-button hidden" type="button">▶ Auto-scroll</button>
+        <select id="reader-autoscroll-speed" class="reader-button hidden" aria-label="Velocidade do auto-scroll"><option value="1">1x</option><option value="1.5">1.5x</option><option value="2">2x</option></select>
+        <label class="reader-brightness">Brilho <input id="reader-brightness" type="range" min="50" max="100" step="1" value="100"><span id="reader-brightness-value">100%</span></label>
         <button id="reader-translation" class="reader-button">Legenda: ligada</button>
         <button id="reader-pdf" class="reader-button primary-button">Baixar PDF</button>
         <button id="reader-reload-image" class="reader-button" type="button" title="Buscar novamente a imagem da página atual">Recarregar imagem</button>
+        <button id="reader-fullscreen" class="reader-button" type="button" title="Tela cheia e modo foco">Tela cheia</button>
       </div>
     </header>
     <div class="reader-stage">
@@ -62,11 +89,13 @@
     </div>
     <p class="reader-hint">Use ← → para navegar · clique na página ou use + / − para zoom</p>
     <button id="next-episode" type="button" class="primary-button next-episode hidden">Próximo episódio →</button>
+    <button id="back-to-series" type="button" class="secondary-button back-to-series hidden">Voltar para a série</button>
   </section>
   <section id="series-dialog" class="series-dialog hidden" role="dialog" aria-modal="true" aria-labelledby="series-dialog-title">
     <div class="series-dialog-panel">
       <header class="series-dialog-header">
         <div><p class="eyebrow">SÉRIE / COLEÇÃO</p><h2 id="series-dialog-title"></h2></div>
+        <button id="series-favorite-toggle" type="button" class="favorite-toggle" aria-label="Adicionar série à Minha Lista">♡</button>
         <button id="close-series-dialog" class="icon-button" aria-label="Fechar capítulos">✕</button>
       </header>
       <div id="series-dialog-chapters" class="series-dialog-chapters"></div>

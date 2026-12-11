@@ -2,7 +2,7 @@ import { jsonResponse, optionsResponse, ProxyError, proxyImage } from '../_lib/p
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_REQUEST_BYTES = 15 * 1024 * 1024;
-const GEMINI_URL = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent';
+const GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
 
 function bytesToBase64(bytes) {
   let binary = '';
@@ -52,10 +52,12 @@ export async function onRequestPost({ request }) {
   const imageUrl = typeof body.imageUrl === 'string' ? body.imageUrl.trim() : '';
   const imageInput = imageData || imageUrl;
   const apiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
+  const glossary = typeof body.glossary === 'string' ? body.glossary.trim().slice(0, 6000) : '';
   if (!imageInput || !apiKey) return jsonResponse({ error: 'Informe imageData (Base64) ou imageUrl e apiKey.' }, 400);
   if (imageInput.length > 14 * 1024 * 1024) return jsonResponse({ error: 'A imagem excede o limite de envio.' }, 413);
 
   let imageBytes;
+  let geminiRequestBody = '';
   try {
     let mimeType;
     const dataUrlMatch = imageInput.match(/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/]+={0,2})$/i);
@@ -88,15 +90,10 @@ export async function onRequestPost({ request }) {
       '"box_2d" deve ser [ymin, xmin, ymax, xmax] em coordenadas normalizadas de 0 a 1000, relativas à imagem inteira.',
       'Ajuste cada caixa bem rente ao texto dentro do respectivo balão/caixa de narração; não inclua área desnecessária nem invada o desenho ou painéis vizinhos.',
       'Preserve a ordem natural de leitura: de cima para baixo e, quando estiverem na mesma altura, da esquerda para a direita.',
+      glossary ? `Glossário fixo da série; aplique as equivalências e preserve nomes próprios exatamente como indicado:\n${glossary}` : '',
       'Não invente texto. Se não houver balões nem caixas de texto, retorne [].'
-    ].join(' ');
-    const geminiResponse = await fetch(GEMINI_URL, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey
-      },
-      body: JSON.stringify({
+    ].filter(Boolean).join(' ');
+    geminiRequestBody = JSON.stringify({
         contents: [{ parts: [{ text: prompt }, { inline_data: { mime_type: mimeType, data: bytesToBase64(imageBytes) } }] }],
         generationConfig: {
           responseMimeType: 'application/json',
@@ -113,11 +110,24 @@ export async function onRequestPost({ request }) {
             }
           }
         }
-      })
-    });
+      });
+    let geminiResponse;
+    for (let modelIndex = 0; modelIndex < GEMINI_MODELS.length; modelIndex++) {
+      const model = GEMINI_MODELS[modelIndex];
+      geminiResponse = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey
+        },
+        body: geminiRequestBody,
+        signal: AbortSignal.timeout(35000)
+      });
+      if (geminiResponse.ok || ![429, 503].includes(geminiResponse.status) || modelIndex === GEMINI_MODELS.length - 1) break;
+      await geminiResponse.body?.cancel();
+    }
+    geminiRequestBody = '';
 
-    imageBytes.fill(0);
-    imageBytes = null;
     if (!geminiResponse.ok) {
       const errorText = await geminiResponse.text();
       let errorDetails;
@@ -126,6 +136,8 @@ export async function onRequestPost({ request }) {
       const message = errorDetails?.error?.message || errorText.trim() || `Gemini respondeu HTTP ${geminiResponse.status}.`;
       return jsonResponse({ error: message, status: geminiResponse.status }, geminiResponse.status);
     }
+    imageBytes.fill(0);
+    imageBytes = null;
     const result = await geminiResponse.json();
     const text = result.candidates?.[0]?.content?.parts?.map((part) => part.text || '').join('').trim();
     if (!text) throw new ProxyError('Gemini não retornou conteúdo para esta imagem.', 502);
@@ -135,6 +147,7 @@ export async function onRequestPost({ request }) {
     return jsonResponse({ error: error.message || 'Falha ao traduzir os balões.' }, status);
   } finally {
     imageBytes?.fill(0);
+    geminiRequestBody = '';
   }
 }
 

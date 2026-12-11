@@ -1,10 +1,117 @@
 (() => {
   const config = window.QIA_CONFIG;
   const client = window.supabase.createClient(config.supabaseUrl, config.supabaseAnonKey);
-  const state = { comics: [], series: [], pageCounts: new Map(), seriesGroups: new Map(), current: null, page: 0, zoom: 1, vertical: false, captions: true, preloadImages: [] };
+  const state = {
+    comics: [], series: [], pageCounts: new Map(), seriesGroups: new Map(), current: null,
+    page: 0, zoom: 1, vertical: false, captions: true, preloadImages: [],
+    activeQuickFilter: 'all', sortMode: 'recent', heroIndex: 0, heroTimer: null,
+    autoScrollFrame: 0, autoScrollTime: 0, autoScrollActive: false,
+    focusMode: false, focusTimer: 0
+  };
+  const READER_MODE_KEY = 'qia-reader-mode';
+  const READING_PROGRESS_KEY = 'qia-reading-progress';
+  const READ_COMICS_KEY = 'qia-read-comics';
+  const FAVORITES_KEY = 'qia-series-favorites';
+  const BRIGHTNESS_KEY = 'qia-reader-brightness';
+  const PT_BR_MARKER = '{"qia_ptbr":true}';
   const $ = (id) => document.getElementById(id);
   const col = config.columns;
   let toastTimer;
+  try { state.vertical = localStorage.getItem(READER_MODE_KEY) === 'vertical'; }
+  catch { /* Continue with single-page mode when local storage is unavailable. */ }
+  try {
+    const brightness = Math.max(50, Math.min(100, Number(localStorage.getItem(BRIGHTNESS_KEY)) || 100));
+    $('reader-brightness').value = String(brightness);
+    $('reader-brightness-value').textContent = `${brightness}%`;
+  } catch { /* Use the default reader brightness. */ }
+
+  function readFavorites() {
+    try {
+      const favorites = JSON.parse(localStorage.getItem(FAVORITES_KEY) || '[]');
+      return new Set(Array.isArray(favorites) ? favorites.map(String) : []);
+    } catch { return new Set(); }
+  }
+  function saveFavorites(favorites) {
+    try { localStorage.setItem(FAVORITES_KEY, JSON.stringify([...favorites])); }
+    catch { showToast('Não foi possível salvar Minha Lista neste navegador.'); }
+  }
+  function toggleFavorite(key) {
+    const favorites = readFavorites();
+    if (favorites.has(String(key))) favorites.delete(String(key));
+    else favorites.add(String(key));
+    saveFavorites(favorites);
+    renderQuickFilters();
+    renderComics();
+    renderHero();
+    return favorites.has(String(key));
+  }
+
+  function readStoredProgress() {
+    try {
+      const progress = JSON.parse(localStorage.getItem(READING_PROGRESS_KEY) || 'null');
+      return progress && progress.comic_id != null ? progress : null;
+    } catch { return null; }
+  }
+  function readCompletedComics() {
+    try {
+      const completed = JSON.parse(localStorage.getItem(READ_COMICS_KEY) || '[]');
+      return new Set(Array.isArray(completed) ? completed.map(String) : []);
+    } catch { return new Set(); }
+  }
+  function hasReachedEpisodeEnd() {
+    if (!state.current || state.page < state.current.pages.length - 1) return false;
+    const container = $('reader-pages');
+    const lastImage = container.querySelector(`.reader-page[data-index="${state.current.pages.length - 1}"] img`);
+    if (!lastImage?.complete || !lastImage.naturalWidth) return false;
+    return !state.vertical || container.scrollTop + container.clientHeight >= container.scrollHeight - 24;
+  }
+  function saveReadingProgress() {
+    if (!state.current) return;
+    try {
+      const progress = {
+        serie_id: state.current.seriesId || null,
+        comic_id: state.current.id,
+        title: state.current.title,
+        cover: state.current.cover || '',
+        page: state.page,
+        timestamp: Date.now()
+      };
+      localStorage.setItem(READING_PROGRESS_KEY, JSON.stringify(progress));
+      renderContinueReading();
+      if (hasReachedEpisodeEnd()) {
+        const completed = readCompletedComics();
+        if (!completed.has(String(state.current.id))) {
+          completed.add(String(state.current.id));
+          localStorage.setItem(READ_COMICS_KEY, JSON.stringify([...completed]));
+        }
+      }
+    } catch {
+      showToast('Não foi possível salvar seu progresso neste navegador.');
+    }
+  }
+  function renderContinueReading() {
+    const progress = readStoredProgress();
+    const comic = progress && state.comics.find((item) => String(item.id) === String(progress.comic_id));
+    const section = $('continue-reading');
+    if (!progress || !comic) {
+      section.classList.add('hidden');
+      return;
+    }
+    $('continue-reading-name').textContent = comicValue(comic, 'title', ['title', 'nome']) || progress.title || 'Quadrinho';
+    const pageCount = Number(state.pageCounts.get(String(comic.id)) || 0);
+    $('continue-reading-position').textContent = `Página ${Math.min(Number(progress.page || 0) + 1, Math.max(pageCount, 1))}${pageCount ? ` de ${pageCount}` : ''}`;
+    const cover = comicValue(comic, 'cover', ['cover_url', 'capa']) || progress.cover;
+    const image = $('continue-reading-cover');
+    const coverSrc = cover ? imageProxyUrl(cover) : '';
+    if (image.dataset.source !== coverSrc) {
+      image.dataset.source = coverSrc;
+      if (coverSrc) image.src = coverSrc;
+      else image.removeAttribute('src');
+    }
+    image.classList.toggle('hidden', !cover);
+    $('continue-reading-button').onclick = () => openComic(comic.id, Number(progress.page) || 0);
+    section.classList.remove('hidden');
+  }
 
   function showToast(message) {
     const node = $('toast');
@@ -32,9 +139,33 @@
     for (const name of names) if (page[name] != null) return page[name];
     return '';
   }
+  function parseStoredBalloons(value) {
+    let parsed = value;
+    if (typeof value === 'string') {
+      try { parsed = JSON.parse(value); } catch { parsed = value; }
+    }
+    if (parsed && !Array.isArray(parsed) && typeof parsed === 'object' && Array.isArray(parsed.balloons)) {
+      return {
+        balloons: window.QIABalloons.parse(parsed.balloons),
+        structured: window.QIABalloons.isStructured(parsed.balloons),
+        engine: parsed.engine || ''
+      };
+    }
+    return {
+      balloons: window.QIABalloons.parse(value),
+      structured: window.QIABalloons.isStructured(value),
+      engine: Array.isArray(parsed) ? parsed.find((balloon) => balloon?.engine)?.engine || '' : ''
+    };
+  }
   function seriesValue(series, key) {
     const column = col.series?.[key];
     return column ? (series?.[column] ?? '') : '';
+  }
+  function isSeriesComplete(series) {
+    return /complet|finaliz|encerrad/i.test(String(seriesValue(series, 'status') || ''));
+  }
+  function displaySeriesStatus(series) {
+    return isSeriesComplete(series) ? 'Completo' : 'Em andamento';
   }
   function comicCategories(comic) {
     const value = comicValue(comic, 'category', ['category']);
@@ -59,15 +190,32 @@
     state.pageCounts = new Map(state.comics.map((comic, index) => [String(comic.id), counts[index].count || 0]));
     renderCategories();
     renderComics();
+    renderHero();
+    renderRecentEpisodes();
+    renderContinueReading();
   }
   function renderCategories() {
-    const select = $('category-filter');
-    const selected = select.value;
     const seriesCategories = state.series.map((series) => String(seriesValue(series, 'category') || '').split(/[,;\n]/).map((value) => value.trim())).flat();
     const categories = [...new Set([...state.comics.flatMap(comicCategories), ...seriesCategories].filter(Boolean))]
       .sort((a, b) => a.localeCompare(b, 'pt-BR'));
-    select.innerHTML = '<option value="">Todos os gêneros</option>' + categories.map((cat) => `<option value="${escapeHtml(cat)}">${escapeHtml(cat)}</option>`).join('');
-    select.value = categories.includes(selected) ? selected : '';
+    const filters = [
+      { key: 'all', label: 'Todos' },
+      { key: 'ongoing', label: 'Em andamento' },
+      { key: 'complete', label: 'Completos' },
+      { key: 'favorites', label: 'Minha Lista' },
+      ...categories.map((category) => ({ key: `genre:${category}`, label: category }))
+    ];
+    if (!filters.some((filter) => filter.key === state.activeQuickFilter)) state.activeQuickFilter = 'all';
+    $('catalog-quick-filters').innerHTML = filters.map((filter) =>
+      `<button type="button" class="catalog-filter-pill${filter.key === state.activeQuickFilter ? ' active' : ''}" data-quick-filter="${escapeHtml(filter.key)}" aria-pressed="${filter.key === state.activeQuickFilter}">${escapeHtml(filter.label)}</button>`
+    ).join('');
+    $('catalog-quick-filters').querySelectorAll('[data-quick-filter]').forEach((button) => {
+      button.addEventListener('click', () => {
+        state.activeQuickFilter = button.dataset.quickFilter;
+        renderCategories();
+        renderComics();
+      });
+    });
   }
   function seriesKeyForComic(comic) {
     const id = comicValue(comic, 'seriesId', []);
@@ -97,7 +245,8 @@
   }
   function renderComics() {
     const query = $('search').value.trim().toLocaleLowerCase('pt-BR');
-    const category = $('category-filter').value;
+    state.sortMode = $('catalog-sort').value;
+    const favorites = readFavorites();
     const items = [];
     const groups = new Map();
     for (const series of state.series) {
@@ -127,10 +276,25 @@
       const comics = item.type === 'series' ? item.comics : [item.comic];
       const matchesQuery = !query || (item.type === 'series' && item.title.toLocaleLowerCase('pt-BR').includes(query)) ||
         comics.some((comic) => String(comicValue(comic, 'title', ['title', 'nome']) || '').toLocaleLowerCase('pt-BR').includes(query));
-      const matchesCategory = !category || (item.type === 'series'
-        ? categoriesForGroup(item).includes(category)
-        : comicCategories(item.comic).includes(category));
-      return matchesQuery && matchesCategory;
+      const filter = state.activeQuickFilter;
+      const matchesFilter = filter === 'all' ||
+        (filter === 'favorites' && item.type === 'series' && favorites.has(item.key)) ||
+        (filter === 'ongoing' && item.type === 'series' && !isSeriesComplete(item.series)) ||
+        (filter === 'complete' && item.type === 'series' && isSeriesComplete(item.series)) ||
+        (filter.startsWith('genre:') && (item.type === 'series'
+          ? categoriesForGroup(item).includes(filter.slice(6))
+          : comicCategories(item.comic).includes(filter.slice(6))));
+      return matchesQuery && matchesFilter;
+    });
+    const latestDate = (item) => {
+      const dates = (item.type === 'series' ? item.comics : [item.comic])
+        .map((comic) => Date.parse(comic.created_at || '') || 0);
+      return Math.max(item.series ? Date.parse(item.series.created_at || '') || 0 : 0, ...dates);
+    };
+    visible.sort((a, b) => {
+      if (state.sortMode === 'az') return a.title.localeCompare(b.title, 'pt-BR', { numeric: true, sensitivity: 'base' });
+      if (state.sortMode === 'episodes') return b.comics.length - a.comics.length || a.title.localeCompare(b.title, 'pt-BR', { numeric: true, sensitivity: 'base' });
+      return latestDate(b) - latestDate(a) || a.title.localeCompare(b.title, 'pt-BR', { numeric: true, sensitivity: 'base' });
     });
     $('comic-count').textContent = `${visible.length} ${visible.length === 1 ? 'item' : 'itens'}`;
     $('empty-state').classList.toggle('hidden', visible.length > 0);
@@ -147,7 +311,7 @@
       const identity = isSeries ? `data-series-key="${escapeHtml(item.key)}"` : `data-comic-id="${escapeHtml(firstComic.id)}"`;
       const label = isSeries ? `Abrir série ${title}` : `Ler ${title}`;
       return `<article class="comic-card" tabindex="0" role="button" ${identity} aria-label="${escapeHtml(label)}">
-        <div class="comic-cover">${cover ? `<img loading="lazy" src="${escapeHtml(imageProxyUrl(cover))}" alt="Capa de ${escapeHtml(title)}" onerror="this.remove()">` : '<div class="cover-fallback" aria-hidden="true">✦</div>'}${categoryTags}${isSeries ? `<span class="series-count-badge">${item.comics.length} episódios</span>` : ''}</div>
+        <div class="comic-cover">${cover ? `<img loading="lazy" src="${escapeHtml(imageProxyUrl(cover))}" alt="Capa de ${escapeHtml(title)}" onerror="this.remove()">` : '<div class="cover-fallback" aria-hidden="true">✦</div>'}${categoryTags}${isSeries ? `<span class="series-count-badge">${item.comics.length} episódios</span><button type="button" class="favorite-toggle card-favorite${favorites.has(item.key) ? ' is-favorite' : ''}" data-favorite-key="${escapeHtml(item.key)}" aria-label="${favorites.has(item.key) ? 'Remover da' : 'Adicionar à'} Minha Lista">${favorites.has(item.key) ? '♥' : '♡'}</button>` : ''}</div>
         <h3 title="${escapeHtml(title)}">${escapeHtml(title)}</h3><span class="comic-meta">${itemCount}</span>
       </article>`;
     }).join('');
@@ -156,19 +320,126 @@
       card.addEventListener('click', open);
       card.addEventListener('keydown', (event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); open(); } });
     });
+    $('comic-grid').querySelectorAll('[data-favorite-key]').forEach((button) => {
+      button.addEventListener('click', (event) => {
+        event.stopPropagation();
+        toggleFavorite(button.dataset.favoriteKey);
+      });
+    });
+  }
+  function featuredSeries() {
+    const groups = [...state.seriesGroups.values()].filter((group) => group.comics.length);
+    groups.sort((a, b) => {
+      const latest = (group) => Math.max(
+        Date.parse(group.series?.created_at || '') || 0,
+        ...group.comics.map((comic) => Date.parse(comic.created_at || '') || 0)
+      );
+      return latest(b) - latest(a) || a.title.localeCompare(b.title, 'pt-BR', { sensitivity: 'base' });
+    });
+    return groups.slice(0, 5);
+  }
+  function setHeroIndex(index) {
+    const slides = [...$('hero-slides').querySelectorAll('.hero-slide')];
+    if (!slides.length) return;
+    state.heroIndex = (index + slides.length) % slides.length;
+    slides.forEach((slide, slideIndex) => {
+      slide.classList.toggle('active', slideIndex === state.heroIndex);
+      slide.setAttribute('aria-hidden', slideIndex === state.heroIndex ? 'false' : 'true');
+    });
+    $('hero-dots').querySelectorAll('button').forEach((dot, dotIndex) => {
+      dot.classList.toggle('active', dotIndex === state.heroIndex);
+      dot.setAttribute('aria-current', dotIndex === state.heroIndex ? 'true' : 'false');
+    });
+  }
+  function renderHero() {
+    const groups = featuredSeries();
+    const favorites = readFavorites();
+    clearInterval(state.heroTimer);
+    $('hero-slides').innerHTML = groups.map((group, index) => {
+      const firstComic = group.comics[0];
+      const cover = (group.series && seriesValue(group.series, 'cover')) ||
+        comicValue(firstComic, 'cover', ['cover_url', 'capa']) || '';
+      const synopsis = (group.series && seriesValue(group.series, 'synopsis')) ||
+        comicValue(firstComic, 'synopsis', ['sinopse']) || 'Entre nesta coleção e continue a aventura episódio por episódio.';
+      const status = displaySeriesStatus(group.series);
+      return `<article class="hero-slide${index === 0 ? ' active' : ''}" aria-hidden="${index === 0 ? 'false' : 'true'}">
+        <div class="hero-slide-copy">
+          <p class="eyebrow"><span class="live-dot"></span> EM DESTAQUE · ${escapeHtml(status)}</p>
+          <h1>${escapeHtml(group.title)}</h1>
+          <p class="hero-slide-summary">${escapeHtml(synopsis)}</p>
+          <div class="hero-slide-actions"><button type="button" class="primary-button" data-hero-read="${escapeHtml(firstComic.id)}">Ler agora <span aria-hidden="true">→</span></button><button type="button" class="favorite-toggle hero-favorite${favorites.has(group.key) ? ' is-favorite' : ''}" data-hero-favorite="${escapeHtml(group.key)}" aria-label="${favorites.has(group.key) ? 'Remover da' : 'Adicionar à'} Minha Lista">${favorites.has(group.key) ? '♥' : '♡'} Minha Lista</button></div>
+        </div>
+        <div class="hero-slide-art">${cover ? `<img loading="${index ? 'lazy' : 'eager'}" src="${escapeHtml(imageProxyUrl(cover))}" alt="Capa de ${escapeHtml(group.title)}" onerror="this.remove()">` : '<div class="hero-cover-fallback" aria-hidden="true">✦</div>'}<span>${group.comics.length} episódios</span></div>
+      </article>`;
+    }).join('') || '<div class="hero-empty"><p class="eyebrow">QUADRINHOS IA</p><h1>Um universo de histórias ilustradas.</h1><p>Novas séries em destaque aparecerão aqui.</p></div>';
+    $('hero-dots').innerHTML = groups.map((group, index) =>
+      `<button type="button" aria-label="Mostrar ${escapeHtml(group.title)}" aria-current="${index === 0 ? 'true' : 'false'}" class="${index === 0 ? 'active' : ''}" data-hero-index="${index}"></button>`
+    ).join('');
+    $('hero-previous').disabled = groups.length < 2;
+    $('hero-next').disabled = groups.length < 2;
+    $('hero-previous').onclick = () => setHeroIndex(state.heroIndex - 1);
+    $('hero-next').onclick = () => setHeroIndex(state.heroIndex + 1);
+    $('hero-dots').querySelectorAll('[data-hero-index]').forEach((dot) => {
+      dot.addEventListener('click', () => setHeroIndex(Number(dot.dataset.heroIndex)));
+    });
+    $('hero-slides').querySelectorAll('[data-hero-read]').forEach((button) => {
+      button.addEventListener('click', () => openComic(button.dataset.heroRead));
+    });
+    $('hero-slides').querySelectorAll('[data-hero-favorite]').forEach((button) => {
+      button.addEventListener('click', () => toggleFavorite(button.dataset.heroFavorite));
+    });
+    state.heroIndex = 0;
+    if (groups.length > 1) state.heroTimer = setInterval(() => setHeroIndex(state.heroIndex + 1), 5500);
+  }
+  function renderRecentEpisodes() {
+    const episodes = [...state.comics].sort((a, b) =>
+      (Date.parse(b.created_at || '') || 0) - (Date.parse(a.created_at || '') || 0)
+    ).slice(0, 10);
+    const section = $('recent-episodes');
+    if (!episodes.length) {
+      section.classList.add('hidden');
+      return;
+    }
+    $('recent-episodes-list').innerHTML = episodes.map((comic) => {
+      const title = comicValue(comic, 'title', ['title', 'nome']) || 'Sem título';
+      const cover = comicValue(comic, 'cover', ['cover_url', 'capa']);
+      const series = comicValue(comic, 'series', ['serie', 'series']);
+      const order = comicValue(comic, 'episodeOrder', []);
+      return `<button type="button" class="recent-episode-card" data-recent-comic="${escapeHtml(comic.id)}">
+        <span class="recent-episode-cover">${cover ? `<img loading="lazy" src="${escapeHtml(imageProxyUrl(cover))}" alt="" onerror="this.remove()">` : '✦'}</span>
+        <span class="recent-episode-info"><strong>${escapeHtml(title)}</strong><small>${escapeHtml(series || (order ? `Episódio ${order}` : 'Quadrinho avulso'))}</small></span>
+      </button>`;
+    }).join('');
+    $('recent-episodes-list').querySelectorAll('[data-recent-comic]').forEach((button) =>
+      button.addEventListener('click', () => openComic(button.dataset.recentComic))
+    );
+    section.classList.remove('hidden');
   }
   function openSeries(key) {
     const group = state.seriesGroups.get(key);
     if (!group) return;
     $('series-dialog-title').textContent = group.title;
+    const favoriteButton = $('series-favorite-toggle');
+    const isFavorite = readFavorites().has(group.key);
+    favoriteButton.textContent = isFavorite ? '♥' : '♡';
+    favoriteButton.classList.toggle('is-favorite', isFavorite);
+    favoriteButton.setAttribute('aria-label', isFavorite ? 'Remover série da Minha Lista' : 'Adicionar série à Minha Lista');
+    favoriteButton.onclick = () => {
+      const active = toggleFavorite(group.key);
+      favoriteButton.textContent = active ? '♥' : '♡';
+      favoriteButton.classList.toggle('is-favorite', active);
+      favoriteButton.setAttribute('aria-label', active ? 'Remover série da Minha Lista' : 'Adicionar série à Minha Lista');
+    };
+    const completed = readCompletedComics();
     $('series-dialog-chapters').innerHTML = group.comics.map((comic) => {
       const title = comicValue(comic, 'title', ['title', 'nome']) || 'Sem título';
       const cover = comicValue(comic, 'cover', ['cover_url', 'capa']);
       const categories = comicCategories(comic).join(', ');
       const order = comicValue(comic, 'episodeOrder', []);
-      return `<article class="series-issue">
+      const readClass = completed.has(String(comic.id)) ? ' is-read' : '';
+      return `<article class="series-issue${readClass}">
         ${cover ? `<img loading="lazy" src="${escapeHtml(imageProxyUrl(cover))}" alt="">` : '<div class="series-issue-cover">✦</div>'}
-        <div class="series-issue-info"><strong>${escapeHtml(title)}</strong>${order ? `<span class="series-issue-order">Episódio ${escapeHtml(order)}</span>` : ''}${categories ? `<span>${escapeHtml(categories)}</span>` : ''}</div>
+        <div class="series-issue-info"><strong>${escapeHtml(title)}${readClass ? ' <span class="read-badge">Lido</span>' : ''}</strong>${order ? `<span class="series-issue-order">Episódio ${escapeHtml(order)}</span>` : ''}${categories ? `<span>${escapeHtml(categories)}</span>` : ''}</div>
         <button type="button" class="secondary-button" data-series-read="${escapeHtml(comic.id)}">Ler</button>
         <button type="button" class="secondary-button" data-series-pdf="${escapeHtml(comic.id)}">PDF</button>
       </article>`;
@@ -206,11 +477,12 @@
       if (!data?.length) throw new Error('Este capítulo não tem páginas.');
       const pages = data.map((page) => {
         const translation = pageValue(page, 'portuguese', ['texto_ptbr', 'traducao', 'translation']) || '';
-        const structured = window.QIABalloons.isStructured(translation);
+        const parsed = parseStoredBalloons(translation);
         return {
           src: pageValue(page, 'image', ['image_url', 'url', 'imagem']),
-          pt: structured ? '' : translation,
-          balloons: window.QIABalloons.parse(translation)
+          pt: parsed.structured || translation === PT_BR_MARKER ? '' : translation,
+          balloons: parsed.balloons,
+          engine: parsed.engine
         };
       });
       await createPdf(comicValue(comic, 'title', ['title', 'nome']) || 'Quadrinho', pages);
@@ -218,43 +490,54 @@
       showToast(`Falha ao baixar PDF: ${error.message}`);
     }
   }
-  async function openComic(id) {
+  async function openComic(id, resumePage = 0) {
     const comic = state.comics.find((item) => String(item.id) === String(id));
     if (!comic) return;
     const { data, error } = await client.from(config.tables.pages).select('*').eq(col.page.comicId, comic.id).order(col.page.number, { ascending: true });
     if (error) { showToast(`Não foi possível carregar as páginas: ${error.message}`); return; }
     if (!data || !data.length) { showToast('Este quadrinho ainda não tem páginas publicadas.'); return; }
+    pauseAutoScroll();
     const nextComic = nextComicInSeries(comic);
     state.current = {
       id: comic.id,
       title: comicValue(comic, 'title', ['title', 'nome']) || 'Quadrinho',
+      seriesId: comicValue(comic, 'seriesId', []),
+      seriesKey: seriesKeyForComic(comic),
+      cover: comicValue(comic, 'cover', ['cover_url', 'capa']),
       nextComicId: nextComic?.id || null,
       nextComicTitle: nextComic ? comicValue(nextComic, 'title', ['title', 'nome']) : '',
       pages: data.map((page) => {
         const translation = pageValue(page, 'portuguese', ['texto_ptbr', 'traducao', 'translation']) || '';
-        const balloonData = window.QIABalloons.isStructured(translation);
+        const balloonData = parseStoredBalloons(translation);
         return {
           src: pageValue(page, 'image', ['image_url', 'url', 'imagem']),
-          pt: balloonData ? '' : translation,
-          balloons: window.QIABalloons.parse(translation),
+          pt: balloonData.structured || translation === PT_BR_MARKER ? '' : translation,
+          balloons: balloonData.balloons,
           en: pageValue(page, 'english', ['texto_original', 'original_text']) || ''
         };
       })
     };
-    state.page = 0;
+    state.page = Math.max(0, Math.min(state.current.pages.length - 1, Number(resumePage) || 0));
     state.zoom = 1;
     $('reader-pages').scrollTop = 0;
     state.preloadImages = [];
-    $('reader').classList.remove('hidden');
+    $('reader').classList.remove('hidden', 'chrome-hidden');
     document.body.style.overflow = 'hidden';
     renderReader();
+    saveReadingProgress();
+    if (state.vertical && state.page > 0) {
+      requestAnimationFrame(() => $('reader-pages').querySelector(`.reader-page[data-index="${state.page}"]`)?.scrollIntoView({ block: 'start' }));
+    }
   }
   function renderReader() {
     const pages = state.current?.pages || [];
     $('reader-title').textContent = state.current?.title || 'Leitor';
     $('reader-position').textContent = state.vertical ? `${pages.length} páginas` : `Página ${state.page + 1} de ${pages.length}`;
-    $('reader-mode').textContent = state.vertical ? 'Rolagem vertical' : 'Página única';
+    $('reader-mode').textContent = state.vertical ? 'Rolagem contínua (Webtoon)' : 'Página única';
     $('reader-translation').textContent = state.captions ? 'Legenda: ligada' : 'Legenda: desligada';
+    $('reader-autoscroll').classList.toggle('hidden', !state.vertical);
+    $('reader-autoscroll-speed').classList.toggle('hidden', !state.vertical);
+    $('reader-autoscroll').textContent = state.autoScrollActive ? '❚❚ Pausar' : '▶ Auto-scroll';
     $('previous-page').classList.toggle('hidden', state.vertical);
     $('next-page').classList.toggle('hidden', state.vertical);
     const list = state.vertical ? pages.map((_, i) => i) : [state.page];
@@ -268,15 +551,10 @@
         return `<div class="reader-balloon" data-balloon-index="${balloonIndex}" data-translation="${escapeHtml(balloon.translated)}" style="left:${xmin / 10}%;top:${ymin / 10}%;width:${(xmax - xmin) / 10}%;height:${(ymax - ymin) / 10}%">${escapeHtml(balloon.translated)}</div>`;
       }).join('');
       const imageUrl = imageProxyUrl(page.src);
-      return `<div class="reader-page is-loading" data-index="${index}"><div class="page-image-wrap" style="--zoom:${state.zoom}"><div class="page-loading" role="status"><span class="page-loading-spinner"></span><span>Carregando página...</span></div><img src="${escapeHtml(imageUrl)}" data-image-url="${escapeHtml(imageUrl)}" data-manual-reload="0" alt="Página ${index + 1}" loading="${index > 2 ? 'lazy' : 'eager'}">${overlays ? `<div class="reader-balloons">${overlays}</div>` : ''}${caption ? `<div class="translation-bubble">${escapeHtml(caption)}</div>` : ''}</div></div>`;
+      return `<div class="reader-page is-loading" data-index="${index}"><div class="page-image-wrap" style="--zoom:${state.zoom}"><div class="page-loading" role="status"><span class="page-loading-spinner"></span><span>Carregando página...</span></div><img src="${escapeHtml(imageUrl)}" data-image-url="${escapeHtml(imageUrl)}" data-manual-reload="0" alt="Página ${index + 1}" loading="${state.vertical || index > 2 ? 'lazy' : 'eager'}">${overlays ? `<div class="reader-balloons">${overlays}</div>` : ''}${caption ? `<div class="translation-bubble">${escapeHtml(caption)}</div>` : ''}</div></div>`;
     }).join('');
+    applyReaderBrightness();
     $('reader-pages').querySelectorAll('.reader-page img').forEach((img) => {
-      img.addEventListener('click', (event) => {
-        if (state.vertical) return;
-        const bounds = img.getBoundingClientRect();
-        const relativeX = (event.clientX - bounds.left) / bounds.width;
-        changePage(relativeX < 0.38 ? -1 : 1);
-      });
       img.addEventListener('load', () => markReaderImageLoaded(img));
       img.addEventListener('error', () => retryReaderImage(img));
       if (img.complete) {
@@ -285,14 +563,18 @@
       }
     });
     preloadUpcomingPages(state.page);
-    handleReaderScroll();
+    updateNextEpisodeVisibility();
   }
   function markReaderImageLoaded(image) {
     const page = image.closest('.reader-page');
     page?.classList.remove('is-loading', 'is-error');
     page?.classList.add('is-loaded');
     fitBalloonText(image.closest('.page-image-wrap'));
-    if (state.vertical) handleReaderScroll();
+    updateNextEpisodeVisibility();
+    if (hasReachedEpisodeEnd()) saveReadingProgress();
+    if (state.vertical && Number(page?.dataset.index) === state.page) {
+      requestAnimationFrame(() => page?.scrollIntoView({ block: 'start' }));
+    }
   }
   function retryReaderImage(image) {
     const page = image.closest('.reader-page');
@@ -343,6 +625,77 @@
       state.preloadImages.push(image);
     }
   }
+    function applyReaderBrightness() {
+      const brightness = Math.max(50, Math.min(100, Number($('reader-brightness').value) || 100));
+      $('reader-pages').style.filter = `brightness(${brightness}%)`;
+      $('reader-brightness-value').textContent = `${brightness}%`;
+    }
+    function pauseAutoScroll() {
+      if (state.autoScrollFrame) cancelAnimationFrame(state.autoScrollFrame);
+      state.autoScrollFrame = 0;
+      state.autoScrollTime = 0;
+      if (!state.autoScrollActive) return;
+      state.autoScrollActive = false;
+      $('reader-autoscroll').textContent = '▶ Auto-scroll';
+    }
+    function autoScrollFrame(timestamp) {
+      if (!state.autoScrollActive || !state.vertical) return;
+      const container = $('reader-pages');
+      if (state.autoScrollTime) {
+        const elapsed = Math.min(50, timestamp - state.autoScrollTime);
+        const speed = Number($('reader-autoscroll-speed').value) || 1;
+        container.scrollTop += elapsed * 0.035 * speed;
+      }
+      state.autoScrollTime = timestamp;
+      if (container.scrollTop + container.clientHeight >= container.scrollHeight - 2) {
+        pauseAutoScroll();
+        return;
+      }
+      state.autoScrollFrame = requestAnimationFrame(autoScrollFrame);
+    }
+    function toggleAutoScroll() {
+      if (!state.vertical) return;
+      if (state.autoScrollActive) {
+        pauseAutoScroll();
+        return;
+      }
+      state.autoScrollActive = true;
+      $('reader-autoscroll').textContent = '❚❚ Pausar';
+      state.autoScrollFrame = requestAnimationFrame(autoScrollFrame);
+    }
+    function scheduleFocusHide() {
+      clearTimeout(state.focusTimer);
+      if (!state.focusMode || $('reader').classList.contains('hidden')) return;
+      state.focusTimer = setTimeout(() => $('reader').classList.add('chrome-hidden'), 3000);
+    }
+    function showReaderChrome() {
+      if ($('reader').classList.contains('hidden')) return;
+      $('reader').classList.remove('chrome-hidden');
+      scheduleFocusHide();
+    }
+    async function toggleFullscreenFocus() {
+      if (state.focusMode) {
+        state.focusMode = false;
+        clearTimeout(state.focusTimer);
+        $('reader').classList.remove('chrome-hidden');
+        if (document.fullscreenElement) {
+          try { await document.exitFullscreen(); }
+          catch (error) { showToast(`Não foi possível sair da tela cheia: ${error.message}`); }
+        }
+        $('reader-fullscreen').textContent = 'Tela cheia';
+        return;
+      }
+      state.focusMode = true;
+      try {
+        if ($('reader').requestFullscreen) await $('reader').requestFullscreen();
+        $('reader-fullscreen').textContent = 'Sair da tela cheia';
+        scheduleFocusHide();
+      } catch (error) {
+        state.focusMode = false;
+        $('reader-fullscreen').textContent = 'Tela cheia';
+        showToast(`Não foi possível ativar a tela cheia: ${error.message}`);
+      }
+  }
   function handleReaderScroll() {
     if (state.vertical && state.current) {
       const container = $('reader-pages');
@@ -360,6 +713,9 @@
       if (closestIndex !== state.page) {
         state.page = closestIndex;
         preloadUpcomingPages(state.page);
+        saveReadingProgress();
+      } else if (hasReachedEpisodeEnd()) {
+        saveReadingProgress();
       }
     }
     updateNextEpisodeVisibility();
@@ -367,13 +723,9 @@
   function updateNextEpisodeVisibility() {
     const button = $('next-episode');
     const current = state.current;
-    const pages = current?.pages || [];
-    let atEnd = state.page >= pages.length - 1;
-    if (state.vertical) {
-      const container = $('reader-pages');
-      atEnd = container.scrollTop + container.clientHeight >= container.scrollHeight - 24;
-    }
+    const atEnd = hasReachedEpisodeEnd();
     button.classList.toggle('hidden', !current?.nextComicId || !atEnd);
+    $('back-to-series').classList.toggle('hidden', !current?.seriesKey || !atEnd);
   }
   function fitBalloonText(wrapper) {
     if (!wrapper) return;
@@ -412,6 +764,12 @@
     });
   });
   function closeReader() {
+    pauseAutoScroll();
+    clearTimeout(state.focusTimer);
+    state.focusMode = false;
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch((error) => showToast(`Não foi possível sair da tela cheia: ${error.message}`));
+    }
     $('reader').classList.add('hidden');
     document.body.style.overflow = '';
     state.current = null;
@@ -422,6 +780,7 @@
     state.page = Math.max(0, Math.min(state.current.pages.length - 1, state.page + delta));
     state.zoom = 1;
     renderReader();
+    saveReadingProgress();
   }
   async function proxyImage(src) {
     let lastError;
@@ -488,7 +847,7 @@
   }
 
   $('search').addEventListener('input', renderComics);
-  $('category-filter').addEventListener('change', renderComics);
+  $('catalog-sort').addEventListener('change', renderComics);
   $('close-reader').addEventListener('click', closeReader);
   $('reader').addEventListener('click', (event) => { if (event.target === $('reader')) closeReader(); });
   $('close-series-dialog').addEventListener('click', closeSeriesDialog);
@@ -496,14 +855,61 @@
   $('previous-page').addEventListener('click', () => changePage(-1));
   $('next-page').addEventListener('click', () => changePage(1));
   $('reader-pages').addEventListener('scroll', handleReaderScroll, { passive: true });
+  $('reader-pages').addEventListener('wheel', pauseAutoScroll, { passive: true });
+  $('reader-pages').addEventListener('touchstart', pauseAutoScroll, { passive: true });
+  $('reader').addEventListener('mousemove', showReaderChrome, { passive: true });
+  $('reader').addEventListener('touchstart', pauseAutoScroll, { passive: true });
+  $('reader').addEventListener('touchstart', showReaderChrome, { passive: true });
+  $('reader-pages').addEventListener('click', (event) => {
+    if (state.vertical || !window.matchMedia('(max-width: 760px)').matches || event.target.closest('button')) return;
+    const bounds = $('reader-pages').getBoundingClientRect();
+    const position = (event.clientX - bounds.left) / bounds.width;
+    if (position < 0.25) changePage(-1);
+    else if (position > 0.75) changePage(1);
+    else {
+      $('reader').classList.toggle('chrome-hidden');
+    }
+  });
   $('reader-reload-image').addEventListener('click', reloadCurrentImage);
   $('next-episode').addEventListener('click', () => {
     const nextId = state.current?.nextComicId;
     if (nextId) openComic(nextId);
   });
+  $('back-to-series').addEventListener('click', () => {
+    const key = state.current?.seriesKey;
+    if (!key) return;
+    closeReader();
+    openSeries(key);
+  });
   $('zoom-in').addEventListener('click', () => { state.zoom = Math.min(3, state.zoom + 0.25); renderReader(); });
   $('zoom-out').addEventListener('click', () => { state.zoom = Math.max(0.5, state.zoom - 0.25); renderReader(); });
-  $('reader-mode').addEventListener('click', () => { state.vertical = !state.vertical; renderReader(); });
+  $('reader-mode').addEventListener('click', () => {
+    const pageToKeep = state.page;
+    state.vertical = !state.vertical;
+    if (!state.vertical) pauseAutoScroll();
+    try { localStorage.setItem(READER_MODE_KEY, state.vertical ? 'vertical' : 'single'); }
+    catch { showToast('Não foi possível salvar a preferência de leitura.'); }
+    renderReader();
+    if (state.vertical) {
+      requestAnimationFrame(() => $('reader-pages').querySelector(`.reader-page[data-index="${pageToKeep}"]`)?.scrollIntoView({ block: 'start' }));
+    }
+    saveReadingProgress();
+  });
+  $('reader-autoscroll').addEventListener('click', toggleAutoScroll);
+  $('reader-brightness').addEventListener('input', () => {
+    applyReaderBrightness();
+    try { localStorage.setItem(BRIGHTNESS_KEY, $('reader-brightness').value); }
+    catch { showToast('Não foi possível salvar o brilho neste navegador.'); }
+  });
+  $('reader-fullscreen').addEventListener('click', toggleFullscreenFocus);
+  document.addEventListener('fullscreenchange', () => {
+    if (!document.fullscreenElement && state.focusMode) {
+      state.focusMode = false;
+      clearTimeout(state.focusTimer);
+      $('reader').classList.remove('chrome-hidden');
+      $('reader-fullscreen').textContent = 'Tela cheia';
+    }
+  });
   $('reader-translation').addEventListener('click', () => { state.captions = !state.captions; renderReader(); });
   $('reader-pdf').addEventListener('click', async () => {
     try { await createPdf(state.current.title, state.current.pages); }

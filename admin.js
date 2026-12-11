@@ -5,13 +5,17 @@
     pages: [], comics: [], series: [], libraryGroups: [],
     sourceUrl: '', seriesTitle: '', seriesChapters: [], activeSeriesChapter: null,
     editingSeriesId: null, editingComicId: null, originalEditSeriesId: '', autoEpisodeTitle: '',
-    seriesChangeToken: 0, editSeriesChangeToken: 0, returnToImportAfterSeriesSave: false
+    seriesChangeToken: 0, editSeriesChangeToken: 0, returnToImportAfterSeriesSave: false,
+    libraryTranslationStop: false, brokenImageComics: new Set(), visualEditPageIndex: null,
+    selectedVisualBalloonIndex: null, createVisualBalloon: false
   };
   const $ = (id) => document.getElementById(id);
   const comicCols = config.columns.comic;
   const pageCols = config.columns.page;
   const seriesCols = config.columns.series;
   const GEMINI_KEY_STORAGE = 'qia-gemini-api-key';
+  const SERIES_GLOSSARY_STORAGE = 'qia-series-glossary:';
+  const PT_BR_MARKER = '{"qia_ptbr":true}';
   let toastTimer;
 
   try { $('gemini-key').value = localStorage.getItem(GEMINI_KEY_STORAGE) || ''; }
@@ -19,6 +23,46 @@
 
   function escapeHtml(value) {
     return String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
+  }
+  function getSeriesGlossary(seriesId) {
+    if (!seriesId) return '';
+    try { return localStorage.getItem(`${SERIES_GLOSSARY_STORAGE}${seriesId}`) || ''; }
+    catch (error) { throw new Error(`Não foi possível ler o glossário desta série: ${error.message}`); }
+  }
+  function saveSeriesGlossary(seriesId, glossary) {
+    if (!seriesId) return;
+    try {
+      if (glossary.trim()) localStorage.setItem(`${SERIES_GLOSSARY_STORAGE}${seriesId}`, glossary.trim());
+      else localStorage.removeItem(`${SERIES_GLOSSARY_STORAGE}${seriesId}`);
+    } catch (error) { throw new Error(`Série salva, mas não foi possível salvar o glossário no navegador: ${error.message}`); }
+  }
+  function parsePageTranslation(value) {
+    let parsed = value;
+    if (typeof value === 'string') {
+      try { parsed = JSON.parse(value); } catch { parsed = value; }
+    }
+    if (parsed && !Array.isArray(parsed) && typeof parsed === 'object' && Array.isArray(parsed.balloons)) {
+      return {
+        balloons: window.QIABalloons.parse(parsed.balloons),
+        structured: window.QIABalloons.isStructured(parsed.balloons),
+        engine: ['gemini', 'ocr'].includes(parsed.engine) ? parsed.engine : ''
+      };
+    }
+    const engine = Array.isArray(parsed)
+      ? (parsed.find((balloon) => ['gemini', 'ocr'].includes(balloon?.engine))?.engine || '')
+      : '';
+    return {
+      balloons: window.QIABalloons.parse(value),
+      structured: window.QIABalloons.isStructured(value),
+      engine
+    };
+  }
+  function serializePageTranslation(page) {
+    return JSON.stringify({
+      version: 1,
+      engine: ['gemini', 'ocr'].includes(page.engine) ? page.engine : 'manual',
+      balloons: page.balloons || []
+    });
   }
   function imageProxyUrl(src, referer) {
     if (!src || src.startsWith('/api/image-proxy?')) return src;
@@ -43,6 +87,7 @@
     const node = $(id);
     node.textContent = text;
     node.classList.toggle('error', Boolean(isError));
+    node.classList.toggle('success', Boolean(text && !isError && /sucesso/i.test(text)));
   }
   function toast(text) {
     const node = $('toast');
@@ -76,10 +121,50 @@
   $('preview-modal-image').addEventListener('error', () => {
     $('preview-modal-image').alt = 'Não foi possível carregar a imagem ampliada.';
   });
+  $('close-balloon-editor').addEventListener('click', closeBalloonEditor);
+  $('balloon-editor-modal').addEventListener('click', (event) => {
+    if (event.target === $('balloon-editor-modal')) closeBalloonEditor();
+  });
+  $('balloon-editor-stage').addEventListener('pointerdown', startManualBalloon);
+  $('save-balloon-editor').addEventListener('click', () => {
+    const page = state.pages[state.visualEditPageIndex];
+    if (page?.balloonMode) page.pt = serializePageTranslation(page);
+    saveActiveChapterDraft(true);
+    closeBalloonEditor();
+    renderPages();
+    status('publish-status', 'Ajustes dos balões salvos no rascunho.');
+  });
+  $('add-balloon-editor').addEventListener('click', () => {
+    state.createVisualBalloon = true;
+    $('balloon-editor-stage').classList.add('creating-balloon');
+    $('balloon-editor-empty').textContent = 'Clique e arraste na imagem para desenhar o novo balão.';
+    $('balloon-editor-empty').classList.remove('hidden');
+  });
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') {
       closePreview();
+      closeBalloonEditor();
       closeComicEdit();
+    }
+    if ($('balloon-editor-modal').classList.contains('hidden')) return;
+    if (event.key === 'Tab') {
+      const inputs = [...$('balloon-editor-texts').querySelectorAll('textarea')];
+      const currentIndex = inputs.indexOf(document.activeElement);
+      if (currentIndex >= 0 && (event.shiftKey ? currentIndex === 0 : currentIndex === inputs.length - 1) && inputs.length) {
+        event.preventDefault();
+        inputs[event.shiftKey ? inputs.length - 1 : 0].focus();
+      }
+    }
+    if (event.key === 'Delete' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName) &&
+      state.selectedVisualBalloonIndex != null) {
+      const page = state.pages[state.visualEditPageIndex];
+      if (!page?.balloons?.[state.selectedVisualBalloonIndex]) return;
+      page.balloons.splice(state.selectedVisualBalloonIndex, 1);
+      state.selectedVisualBalloonIndex = null;
+      page.pt = serializePageTranslation(page);
+      saveActiveChapterDraft(true);
+      renderBalloonEditor();
+      $('balloon-editor-empty').classList.toggle('hidden', Boolean(page.balloons.length));
     }
   });
   $('comic-edit-modal').addEventListener('click', (event) => {
@@ -106,6 +191,16 @@
   }));
   function getSeriesById(id) {
     return state.series.find((series) => String(series[seriesCols.id]) === String(id));
+  }
+  function getComicSeriesId(comic) {
+    if (comic?.[comicCols.seriesId]) return comic[comicCols.seriesId];
+    const name = String(comic?.[comicCols.series] || '').trim().toLocaleLowerCase('pt-BR');
+    return state.series.find((series) =>
+      String(series[seriesCols.name] || '').trim().toLocaleLowerCase('pt-BR') === name
+    )?.[seriesCols.id] || '';
+  }
+  function displaySeriesStatus(value) {
+    return /complet|finaliz|encerrad/i.test(String(value || '')) ? 'Completo' : 'Em andamento';
   }
   function renderSeriesSelect(id, selectedId) {
     const select = $(id);
@@ -173,7 +268,9 @@
     $('series-category').value = series[seriesCols.category] || '';
     $('series-synopsis').value = series[seriesCols.synopsis] || '';
     $('series-cover').value = series[seriesCols.cover] || '';
-    $('series-completion-status').value = series[seriesCols.status] || 'Em andamento';
+    $('series-completion-status').value = displaySeriesStatus(series[seriesCols.status]);
+    try { $('series-glossary').value = getSeriesGlossary(id); }
+    catch (error) { status('series-admin-status', error.message, true); }
     $('save-series').textContent = 'Salvar alterações';
     $('series-name').focus();
   }
@@ -217,7 +314,7 @@
         (!comic[comicCols.seriesId] && String(comic[comicCols.series] || '').trim().toLocaleLowerCase('pt-BR') === name)
       ).length;
       return `<article class="admin-series-item">
-        <div><strong>${escapeHtml(series[seriesCols.name])}</strong><span>${escapeHtml(series[seriesCols.category] || '')} · ${escapeHtml(series[seriesCols.status] || 'Em andamento')} · ${count} episódio(s)</span></div>
+        <div><strong>${escapeHtml(series[seriesCols.name])}</strong><span>${escapeHtml(series[seriesCols.category] || '')} · ${displaySeriesStatus(series[seriesCols.status])} · ${count} episódio(s)</span></div>
         <div class="admin-series-actions"><button type="button" data-add-series-episode="${escapeHtml(id)}">+ Adicionar episódio</button><button type="button" data-edit-series="${escapeHtml(id)}">Editar</button><button type="button" class="delete-series" data-delete-series="${escapeHtml(id)}">Excluir série</button></div>
       </article>`;
     }).join('') || '<p class="message">Ainda não há séries cadastradas.</p>';
@@ -284,6 +381,7 @@
     const name = $('series-name').value.trim();
     if (!name) { status('series-admin-status', 'Informe o nome da série.', true); return; }
     const editingExistingSeries = Boolean(state.editingSeriesId);
+    const glossary = $('series-glossary').value;
     const payload = {
       [seriesCols.name]: name,
       [seriesCols.category]: $('series-category').value.trim() || null,
@@ -315,6 +413,7 @@
         if (error) throw error;
         saved = data;
       }
+      saveSeriesGlossary(saved[seriesCols.id], glossary);
       clearSeriesForm();
       await loadLibrary();
       if (!editingExistingSeries) renderSeriesSelect('comic-series', saved[seriesCols.id]);
@@ -385,7 +484,9 @@
       const { error } = await client.from(config.tables.comics).update(payload).eq('id', state.editingComicId);
       if (error) throw error;
       closeComicEdit();
-      await loadLibrary();
+      await resetImportFormAfterPublish(series?.[seriesCols.id] || '');
+      status('publish-status', 'Episódio atualizado com sucesso! Formulário limpo para a próxima importação.');
+      await loadLibrary().catch((error) => status('library-status', `Episódio salvo, mas a biblioteca não atualizou: ${error.message}`, true));
       toast('Episódio atualizado.');
     } catch (error) {
       status('comic-edit-status', `Não foi possível salvar as alterações: ${error.message}`, true);
@@ -446,6 +547,191 @@
         box_2d: Array.isArray(balloon.box_2d) ? [...balloon.box_2d] : balloon.box_2d
       })) : []
     }));
+  }
+  function openBalloonEditor(index) {
+    const page = state.pages[index];
+    if (!page) return;
+    state.visualEditPageIndex = index;
+    state.selectedVisualBalloonIndex = null;
+    state.createVisualBalloon = false;
+    $('balloon-editor-stage').classList.remove('creating-balloon');
+    $('balloon-editor-empty').textContent = 'Esta página ainda não tem balões. Clique em “Novo balão” e arraste sobre a imagem para criar uma caixa.';
+    $('balloon-editor-title').textContent = `Ajustar balões · Página ${index + 1}`;
+    $('balloon-editor-empty').classList.toggle('hidden', Boolean(page.balloons?.length));
+    $('balloon-editor-modal').classList.remove('hidden');
+    document.body.style.overflow = 'hidden';
+    $('balloon-editor-image').onload = renderBalloonEditor;
+    $('balloon-editor-image').onerror = () => {
+      $('balloon-editor-empty').textContent = 'Não foi possível carregar a imagem para o editor.';
+      $('balloon-editor-empty').classList.remove('hidden');
+    };
+    $('balloon-editor-image').src = previewUrl(page);
+    if ($('balloon-editor-image').complete && $('balloon-editor-image').naturalWidth) renderBalloonEditor();
+  }
+  function closeBalloonEditor() {
+    $('balloon-editor-modal').classList.add('hidden');
+    $('balloon-editor-image').removeAttribute('src');
+    state.visualEditPageIndex = null;
+    state.selectedVisualBalloonIndex = null;
+    state.createVisualBalloon = false;
+    $('balloon-editor-stage').classList.remove('creating-balloon');
+    if ($('preview-modal').classList.contains('hidden') && $('comic-edit-modal').classList.contains('hidden')) {
+      document.body.style.overflow = '';
+    }
+  }
+  function renderBalloonEditor() {
+    const index = state.visualEditPageIndex;
+    const page = state.pages[index];
+    if (!page) return;
+    const boxes = $('balloon-editor-overlays');
+    const fields = $('balloon-editor-texts');
+    boxes.innerHTML = '';
+    fields.innerHTML = '';
+    for (let balloonIndex = 0; balloonIndex < (page.balloons || []).length; balloonIndex++) {
+      const balloon = page.balloons[balloonIndex];
+      const [ymin, xmin, ymax, xmax] = balloon.box_2d;
+      const box = document.createElement('div');
+      box.className = 'balloon-edit-box';
+      box.dataset.balloonIndex = String(balloonIndex);
+      box.classList.toggle('selected', balloonIndex === state.selectedVisualBalloonIndex);
+      box.style.left = `${xmin / 10}%`;
+      box.style.top = `${ymin / 10}%`;
+      box.style.width = `${(xmax - xmin) / 10}%`;
+      box.style.height = `${(ymax - ymin) / 10}%`;
+      box.textContent = balloon.translated || balloon.original || '';
+      const handle = document.createElement('span');
+      handle.className = 'balloon-edit-resize';
+      handle.setAttribute('aria-label', 'Redimensionar balão');
+      box.append(handle);
+      boxes.append(box);
+
+      const label = document.createElement('label');
+      label.textContent = `Balão ${balloonIndex + 1} · Tradução`;
+      const input = document.createElement('textarea');
+      input.value = balloon.translated || '';
+      input.rows = 2;
+      input.dataset.balloonIndex = String(balloonIndex);
+      input.addEventListener('input', () => {
+        balloon.translated = input.value;
+        box.firstChild.textContent = input.value;
+      });
+      input.addEventListener('focus', () => { state.selectedVisualBalloonIndex = balloonIndex; box.classList.add('selected'); });
+      label.append(input);
+      fields.append(label);
+      box.addEventListener('pointerdown', (event) => {
+        if (event.target === handle) return;
+        state.selectedVisualBalloonIndex = balloonIndex;
+        box.classList.add('selected');
+        moveVisualBalloon(event, box, page, balloonIndex, false);
+      });
+      handle.addEventListener('pointerdown', (event) => {
+        state.selectedVisualBalloonIndex = balloonIndex;
+        box.classList.add('selected');
+        moveVisualBalloon(event, box, page, balloonIndex, true);
+      });
+    }
+  }
+  function startManualBalloon(event) {
+    if (!state.createVisualBalloon || $('balloon-editor-modal').classList.contains('hidden') ||
+      event.target.closest('.balloon-edit-box')) return;
+    const image = $('balloon-editor-image');
+    const bounds = image.getBoundingClientRect();
+    if (!bounds.width || !bounds.height) return;
+    event.preventDefault();
+    const startX = Math.max(bounds.left, Math.min(bounds.right, event.clientX));
+    const startY = Math.max(bounds.top, Math.min(bounds.bottom, event.clientY));
+    const preview = document.createElement('div');
+    preview.className = 'balloon-create-preview';
+    $('balloon-editor-overlays').append(preview);
+    $('balloon-editor-stage').setPointerCapture(event.pointerId);
+    const updatePreview = (pointerEvent) => {
+      const currentX = Math.max(bounds.left, Math.min(bounds.right, pointerEvent.clientX));
+      const currentY = Math.max(bounds.top, Math.min(bounds.bottom, pointerEvent.clientY));
+      const left = Math.min(startX, currentX) - bounds.left;
+      const top = Math.min(startY, currentY) - bounds.top;
+      preview.style.left = `${left / bounds.width * 100}%`;
+      preview.style.top = `${top / bounds.height * 100}%`;
+      preview.style.width = `${Math.max(1, Math.abs(currentX - startX)) / bounds.width * 100}%`;
+      preview.style.height = `${Math.max(1, Math.abs(currentY - startY)) / bounds.height * 100}%`;
+    };
+    const finish = (pointerEvent) => {
+      updatePreview(pointerEvent);
+      $('balloon-editor-stage').removeEventListener('pointermove', updatePreview);
+      $('balloon-editor-stage').removeEventListener('pointerup', finish);
+      $('balloon-editor-stage').removeEventListener('pointercancel', finish);
+      preview.remove();
+      const page = state.pages[state.visualEditPageIndex];
+      if (!page) return;
+      const endX = Math.max(bounds.left, Math.min(bounds.right, pointerEvent.clientX));
+      const endY = Math.max(bounds.top, Math.min(bounds.bottom, pointerEvent.clientY));
+      const left = Math.min(startX, endX) - bounds.left;
+      const top = Math.min(startY, endY) - bounds.top;
+      const right = Math.max(startX, endX) - bounds.left;
+      const bottom = Math.max(startY, endY) - bounds.top;
+      if (right - left < 6 || bottom - top < 6) {
+        status('publish-status', 'Arraste uma área maior para criar o balão.');
+        return;
+      }
+      const normalize = (coordinate, extent) => Math.max(0, Math.min(1000, Math.round(coordinate / extent * 1000)));
+      page.balloons = page.balloons || [];
+      page.balloons.push({
+        box_2d: [normalize(top, bounds.height), normalize(left, bounds.width), normalize(bottom, bounds.height), normalize(right, bounds.width)],
+        original: '',
+        translated: ''
+      });
+      page.balloonMode = true;
+      state.selectedVisualBalloonIndex = page.balloons.length - 1;
+      state.createVisualBalloon = false;
+      $('balloon-editor-stage').classList.remove('creating-balloon');
+      renderBalloonEditor();
+      $('balloon-editor-texts').querySelectorAll('textarea')[state.selectedVisualBalloonIndex]?.focus();
+      saveActiveChapterDraft(true);
+    };
+    $('balloon-editor-stage').addEventListener('pointermove', updatePreview);
+    $('balloon-editor-stage').addEventListener('pointerup', finish);
+    $('balloon-editor-stage').addEventListener('pointercancel', finish);
+  }
+  function moveVisualBalloon(event, element, page, balloonIndex, resize) {
+    event.preventDefault();
+    const stage = $('balloon-editor-stage').getBoundingClientRect();
+    const balloon = page.balloons[balloonIndex];
+    const start = {
+      x: event.clientX,
+      y: event.clientY,
+      box: [...balloon.box_2d],
+      width: stage.width,
+      height: stage.height
+    };
+    element.setPointerCapture(event.pointerId);
+    const onMove = (moveEvent) => {
+      const dx = (moveEvent.clientX - start.x) / start.width * 1000;
+      const dy = (moveEvent.clientY - start.y) / start.height * 1000;
+      let [ymin, xmin, ymax, xmax] = start.box;
+      if (resize) {
+        ymax = Math.max(ymin + 10, Math.min(1000, ymax + dy));
+        xmax = Math.max(xmin + 10, Math.min(1000, xmax + dx));
+      } else {
+        const height = ymax - ymin;
+        const width = xmax - xmin;
+        xmin = Math.max(0, Math.min(1000 - width, xmin + dx));
+        xmax = xmin + width;
+        ymin = Math.max(0, Math.min(1000 - height, ymin + dy));
+        ymax = ymin + height;
+      }
+      balloon.box_2d = [Math.round(ymin), Math.round(xmin), Math.round(ymax), Math.round(xmax)];
+      element.style.left = `${xmin / 10}%`;
+      element.style.top = `${ymin / 10}%`;
+      element.style.width = `${(xmax - xmin) / 10}%`;
+      element.style.height = `${(ymax - ymin) / 10}%`;
+    };
+    const onEnd = () => {
+      element.removeEventListener('pointermove', onMove);
+      element.removeEventListener('pointerup', onEnd);
+      element.removeEventListener('pointercancel', onEnd);
+    };
+    element.addEventListener('pointermove', onMove);
+    element.addEventListener('pointerup', onEnd);
+    element.addEventListener('pointercancel', onEnd);
   }
   function isPagePtBr(page, batchIsPtBr = false, includeComicFlag = true) {
     return Boolean(batchIsPtBr || page?.ptBr || (includeComicFlag && $('comic-ptbr').checked));
@@ -605,7 +891,14 @@
     } finally { $('scan-page').disabled = false; }
   });
   $('add-urls').addEventListener('click', () => {
-    const urls = $('manual-image-urls').value.split(/\r?\n/).map((value) => value.trim()).filter(Boolean);
+    const urls = $('manual-image-urls').value.split(/\r?\n/).map((value) => value.trim()).filter(Boolean)
+      .sort((a, b) => {
+        const fileName = (value) => {
+          try { return new URL(value, window.location.href).pathname.split('/').pop() || value; }
+          catch { return value.split(/[?#]/)[0].split('/').pop() || value; }
+        };
+        return fileName(a).localeCompare(fileName(b), undefined, { numeric: true, sensitivity: 'base' });
+      });
     const referer = $('source-url').value.trim() || state.sourceUrl;
     for (const src of urls) {
       try {
@@ -628,6 +921,7 @@
         </div>
         <div class="page-fields">
           <label>Página ${index + 1} · Texto original<input data-field="en" data-index="${index}" value="${escapeHtml(page.en)}" placeholder="Texto do balão (opcional)"></label>
+          ${page.engine ? `<span class="page-engine-badge ${page.engine}">${page.engine === 'gemini' ? 'IA Gemini' : 'OCR'}</span>` : ''}
           ${page.balloonMode ? `<div><strong>Balões detectados</strong>${page.balloons.map((balloon, balloonIndex) => `
             <div class="balloon-editor">
               <input data-balloon-field="original" data-index="${index}" data-balloon-index="${balloonIndex}" value="${escapeHtml(balloon.original)}" aria-label="Texto original do balão ${balloonIndex + 1}">
@@ -641,6 +935,7 @@
           <button type="button" data-action="down" data-index="${index}" aria-label="Mover para baixo" ${index === state.pages.length - 1 ? 'disabled' : ''}>↓</button>
           <button type="button" data-action="translate-gemini" data-index="${index}">Traduzir com IA</button>
           <button type="button" data-action="translate-ocr" data-index="${index}">Traduzir com OCR</button>
+          <button type="button" data-action="edit-balloons" data-index="${index}">Ajustar balões</button>
           <button type="button" data-action="remove" data-index="${index}" class="remove-page">Remover</button>
         </div>
       </article>`).join('');
@@ -649,7 +944,7 @@
         image.hidden = true;
         image.nextElementSibling.hidden = false;
       }, { once: true });
-      image.addEventListener('click', () => openPreview(state.pages[index]));
+      image.addEventListener('click', () => openBalloonEditor(index));
     });
     $('import-pages').querySelectorAll('[data-field]').forEach((input) => {
       input.addEventListener(input.type === 'checkbox' ? 'change' : 'input', () => {
@@ -661,7 +956,7 @@
       const page = state.pages[Number(input.dataset.index)];
       const balloon = page.balloons[Number(input.dataset.balloonIndex)];
       balloon[input.dataset.balloonField] = input.value;
-      page.pt = JSON.stringify(page.balloons);
+      page.pt = serializePageTranslation(page);
       saveActiveChapterDraft(true);
     }));
     $('import-pages').querySelectorAll('[data-action]').forEach((button) => button.addEventListener('click', () => {
@@ -670,6 +965,9 @@
         state.pages.splice(index, 1);
       } else if (button.dataset.action === 'translate-gemini' || button.dataset.action === 'translate-ocr') {
         translateSinglePage(index, button, button.dataset.action === 'translate-gemini' ? 'gemini' : 'ocr');
+        return;
+      } else if (button.dataset.action === 'edit-balloons') {
+        openBalloonEditor(index);
         return;
       } else {
         const target = button.dataset.action === 'up' ? index - 1 : index + 1;
@@ -905,12 +1203,12 @@
   function wait(milliseconds) {
     return new Promise((resolve) => setTimeout(resolve, milliseconds));
   }
-  async function translatePageWithFallback(page, apiKey, pageNumber, pageCount, progressId = 'publish-status') {
+  async function translatePageWithFallback(page, apiKey, pageNumber, pageCount, progressId = 'publish-status', glossary) {
     let geminiError = null;
     if (apiKey) {
       try {
-        const balloons = await translateBalloonsWithGemini(page, apiKey, pageNumber, pageCount, progressId);
-        return { balloons, engine: 'Gemini' };
+        const balloons = await translateBalloonsWithGemini(page, apiKey, pageNumber, pageCount, progressId, glossary);
+        return { balloons, engine: 'gemini' };
       } catch (error) {
         geminiError = error;
       }
@@ -923,19 +1221,20 @@
     try {
       const balloons = await translateBalloonsWithOcr(page, pageNumber, pageCount);
       status(progressId, `Página ${pageNumber}: ${apiKey ? `Gemini falhou após ${attempts} tentativa(s)` : 'Sem chave Gemini'} — traduzida com OCR.`);
-      return { balloons, engine: 'OCR gratuito' };
+      return { balloons, engine: 'ocr' };
     } catch (ocrError) {
       throw new Error(`Gemini: ${geminiError.message}; OCR: ${ocrError.message}`);
     }
   }
-  async function translateBalloonsWithGemini(page, apiKey, pageNumber, pageCount, progressId = 'publish-status') {
-    const retryDelays = [3000, 6000, 10000];
+  async function translateBalloonsWithGemini(page, apiKey, pageNumber, pageCount, progressId = 'publish-status', glossary) {
+    const retryDelays = [4000, 8000, 14000];
     const imageData = await geminiImageData(page);
+    const seriesGlossary = glossary === undefined ? getSeriesGlossary($('comic-series').value) : glossary;
     for (let attempt = 1; attempt <= 3; attempt++) {
       const response = await fetch('/api/translate-page', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ imageData, apiKey })
+        body: JSON.stringify({ imageData, apiKey, glossary: seriesGlossary })
       });
       let payload;
       try { payload = await response.json(); }
@@ -983,7 +1282,8 @@
         : await translateBalloonsWithOcr(page, index + 1, state.pages.length);
       page.balloons = balloons;
       page.balloonMode = true;
-      page.pt = JSON.stringify(balloons);
+      page.engine = engine;
+      page.pt = serializePageTranslation(page);
       saveActiveChapterDraft(true);
       renderPages();
       status('publish-status', `Página ${index + 1} traduzida com ${engine === 'gemini' ? 'Gemini' : 'OCR gratuito'}.`);
@@ -1044,23 +1344,25 @@
     let ocrPages = 0;
     try {
       for (let workIndex = 0; workIndex < pages.length; workIndex++) {
-        if (workIndex > 0) await wait(1500);
+        if (workIndex > 0) await wait(3000);
         const { page, index } = pages[workIndex];
         try {
           let balloons;
           if (engine === 'gemini') {
-            const result = await translatePageWithFallback(page, apiKey, index + 1, state.pages.length);
+            const result = await translatePageWithFallback(page, apiKey, index + 1, state.pages.length, 'publish-status', getSeriesGlossary($('comic-series').value));
             balloons = result.balloons;
-            if (result.engine === 'Gemini') geminiPages++;
+            page.engine = result.engine;
+            if (result.engine === 'gemini') geminiPages++;
             else ocrPages++;
           } else {
             status('publish-status', `Traduzindo com OCR gratuito — página ${index + 1} de ${state.pages.length}…`);
             balloons = await translateBalloonsWithOcr(page, index + 1, state.pages.length);
+            page.engine = 'ocr';
             ocrPages++;
           }
           page.balloons = balloons;
           page.balloonMode = true;
-          page.pt = JSON.stringify(balloons);
+          page.pt = serializePageTranslation(page);
           saveActiveChapterDraft(true);
         } catch (error) {
           failures.push(`Página ${index + 1}: ${error.message}`);
@@ -1104,7 +1406,7 @@
         await new Promise((resolve, reject) => { image.onload = resolve; image.onerror = reject; image.src = objectUrl; });
         if (index) pdf.addPage();
         const margin = 22;
-        const balloons = page.balloonMode ? page.balloons : window.QIABalloons.parse(page.pt);
+        const balloons = page.balloonMode ? page.balloons : parsePageTranslation(page.pt).balloons;
         const availableHeight = pdf.internal.pageSize.getHeight() - margin * 2 - (page.pt.trim() && !balloons.length ? 55 : 0);
         const scale = Math.min((pdf.internal.pageSize.getWidth() - margin * 2) / image.naturalWidth, availableHeight / image.naturalHeight);
         const width = image.naturalWidth * scale;
@@ -1160,8 +1462,8 @@
       [pageCols.number]: index + 1,
       [pageCols.image]: imageUrls[index],
       [pageCols.english]: (page.en || '').trim() || (page.balloonMode ? (page.balloons || []).map((balloon) => balloon.original).filter(Boolean).join('\n') : null),
-      [pageCols.portuguese]: skipTranslation || page.ptBr ? null :
-        (page.balloonMode ? JSON.stringify(page.balloons || []) : (page.pt || '').trim() || null)
+      [pageCols.portuguese]: skipTranslation || page.ptBr ? PT_BR_MARKER :
+        (page.balloonMode ? serializePageTranslation(page) : (page.pt || '').trim() || null)
     }));
     const { error: pagesError } = await client.from(config.tables.pages).insert(rows);
     if (pagesError) {
@@ -1170,6 +1472,42 @@
       throw pagesError;
     }
     return comic;
+  }
+  async function resetImportFormAfterPublish(seriesId) {
+    state.pages = [];
+    state.sourceUrl = '';
+    state.seriesTitle = '';
+    state.seriesChapters = [];
+    state.activeSeriesChapter = null;
+    state.editingComicId = null;
+    state.autoEpisodeTitle = '';
+    $('source-url').value = '';
+    $('manual-image-urls').value = '';
+    $('comic-title').value = '';
+    $('comic-cover').value = '';
+    $('comic-synopsis').value = '';
+    $('comic-category').value = '';
+    $('episode-order').value = '';
+    $('comic-ptbr').checked = false;
+    $('series-ptbr').checked = false;
+    $('scrape-mode').value = 'chapter';
+    $('series-import-panel').classList.add('hidden');
+    renderSeriesSelect('comic-series', seriesId);
+    const selectedSeries = getSeriesById($('comic-series').value);
+    if (selectedSeries) {
+      $('comic-category').value = selectedSeries[seriesCols.category] || '';
+      try {
+        const nextOrder = await getNextEpisodeOrder(selectedSeries[seriesCols.id]);
+        $('episode-order').value = String(nextOrder);
+        state.autoEpisodeTitle = `Episódio ${nextOrder}`;
+        $('comic-title').value = state.autoEpisodeTitle;
+      } catch (error) {
+        toast(`Formulário limpo, mas não foi possível sugerir o próximo episódio: ${error.message}`);
+      }
+    }
+    renderPages();
+    activateAdminTab('import');
+    $('tab-import').scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
   $('download-local').addEventListener('click', async () => {
     status('publish-status', 'Preparando seu PDF…');
@@ -1216,14 +1554,18 @@
           const pages = draft.pages;
           if (autoTranslate) {
             for (let pageIndex = 0; pageIndex < pages.length; pageIndex++) {
-              if (pageIndex > 0) await wait(1500);
+              if (pageIndex > 0) await wait(3000);
               const page = pages[pageIndex];
               if (isPagePtBr(page, batchIsPtBr || chapter.ptBr, false) || hasTranslatedBalloons(page)) continue;
               try {
-                const result = await translatePageWithFallback(page, apiKey, pageIndex + 1, pages.length, 'series-status');
+                const result = await translatePageWithFallback(
+                  page, apiKey, pageIndex + 1, pages.length, 'series-status',
+                  getSeriesGlossary(chapterImportSeries[seriesCols.id])
+                );
                 page.balloons = result.balloons;
                 page.balloonMode = true;
-                page.pt = JSON.stringify(result.balloons);
+                page.engine = result.engine;
+                page.pt = serializePageTranslation(page);
                 chapter.pages = clonePages(pages);
                 chapter.loaded = true;
                 chapter.edited = true;
@@ -1299,9 +1641,10 @@
         pages: state.pages,
         skipTranslation: $('comic-ptbr').checked
       });
-      status('publish-status', 'Publicado com sucesso. O quadrinho já está na vitrine.');
+      await resetImportFormAfterPublish(selectedSeries?.[seriesCols.id] || '');
+      status('publish-status', 'Episódio publicado com sucesso! Formulário limpo para o próximo.');
       toast('Quadrinho publicado!');
-      await loadLibrary();
+      await loadLibrary().catch((error) => status('library-status', `Publicado, mas a biblioteca não atualizou: ${error.message}`, true));
     } catch (error) {
       status('publish-status', `Falha ao publicar: ${error.message}`, true);
     } finally { $('publish-comic').disabled = false; }
@@ -1364,10 +1707,11 @@
           const category = comic[comicCols.category] || comic.category || '';
           return `<article class="admin-comic">
             ${cover ? `<img loading="lazy" src="${escapeHtml(imageProxyUrl(cover))}" alt="" onerror="this.remove()">` : ''}
-            <div class="admin-comic-info"><strong>${escapeHtml(title)}</strong><span>${order ? `Episódio ${escapeHtml(order)} · ` : ''}${escapeHtml(category)}</span></div>
+            <div class="admin-comic-info"><strong>${escapeHtml(title)}</strong><span>${order ? `Episódio ${escapeHtml(order)} · ` : ''}${escapeHtml(category)}</span>${state.brokenImageComics.has(String(comic.id)) ? '<span class="broken-image-badge">Imagem quebrada</span>' : ''}</div>
             <button type="button" data-edit-comic="${escapeHtml(comic.id)}">Editar</button>
             <button type="button" data-read="${escapeHtml(comic.id)}">Abrir no leitor</button>
             <button type="button" data-pdf="${escapeHtml(comic.id)}">Baixar PDF</button>
+            <button type="button" data-retranslate-comic="${escapeHtml(comic.id)}">Re-traduzir páginas OCR com Gemini</button>
             <button type="button" class="delete-comic" data-delete="${escapeHtml(comic.id)}">Excluir</button>
           </article>`;
         }).join('')}
@@ -1378,6 +1722,14 @@
     $('admin-library').querySelectorAll('[data-pdf]').forEach((button) => button.addEventListener('click', () => downloadComicPdf(button.dataset.pdf)));
     $('admin-library').querySelectorAll('[data-delete]').forEach((button) => button.addEventListener('click', () => deleteComic(button.dataset.delete)));
     $('admin-library').querySelectorAll('[data-edit-comic]').forEach((button) => button.addEventListener('click', () => openComicEdit(button.dataset.editComic)));
+    $('admin-library').querySelectorAll('[data-retranslate-comic]').forEach((button) => {
+      button.addEventListener('click', async () => {
+        button.disabled = true;
+        try { await retranslateComicOcrPages(button.dataset.retranslateComic, 'library-status'); }
+        catch (error) { status('library-status', `Falha ao re-traduzir páginas: ${error.message}`, true); }
+        finally { if (button.isConnected) button.disabled = false; }
+      });
+    });
     $('admin-library').querySelectorAll('[data-edit-series]').forEach((button) => button.addEventListener('click', () => editSeries(button.dataset.editSeries)));
     $('admin-library').querySelectorAll('[data-add-series-episode]').forEach((button) => {
       button.addEventListener('click', () => addEpisodeToSeries(button.dataset.addSeriesEpisode));
@@ -1403,6 +1755,252 @@
     renderSeriesManagement();
     renderAdminLibrary();
     status('library-status', '');
+  }
+  function libraryPageModel(row) {
+    const translation = row[pageCols.portuguese] || '';
+    const parsed = parsePageTranslation(translation);
+    const markedPtBr = translation === PT_BR_MARKER;
+    return {
+      src: row[pageCols.image],
+      en: row[pageCols.english] || '',
+      pt: parsed.structured || markedPtBr ? '' : String(translation),
+      balloons: parsed.balloons,
+      balloonMode: parsed.structured,
+      engine: parsed.engine,
+      ptBr: Boolean(markedPtBr || row.ptBr || row.ptbr || row.pt_br || row.ja_em_ptbr)
+    };
+  }
+  $('retranslate-comic-pages').addEventListener('click', async () => {
+    if (!state.editingComicId) return;
+    $('retranslate-comic-pages').disabled = true;
+    try { await retranslateComicOcrPages(state.editingComicId, 'comic-edit-status'); }
+    catch (error) { status('comic-edit-status', `Falha ao re-traduzir páginas: ${error.message}`, true); }
+    finally { $('retranslate-comic-pages').disabled = false; }
+  });
+  async function retranslateComicOcrPages(comicId, statusId) {
+    const apiKey = $('gemini-key').value.trim();
+    if (!apiKey) {
+      status(statusId, 'Informe a chave da API do Gemini antes de reprocessar as páginas.', true);
+      return;
+    }
+    const comic = state.comics.find((item) => String(item.id) === String(comicId));
+    if (!comic) {
+      status(statusId, 'O episódio não foi encontrado na biblioteca carregada.', true);
+      return;
+    }
+    const { data, error } = await client.from(config.tables.pages).select('*')
+      .eq(pageCols.comicId, comic.id).order(pageCols.number, { ascending: true });
+    if (error) throw error;
+    const jobs = (data || []).map((row, index) => ({ row, page: libraryPageModel(row), index }))
+      .filter(({ row, page }) => row[pageCols.portuguese] !== PT_BR_MARKER && !page.ptBr &&
+        (page.engine === 'ocr' || !page.engine));
+    if (!jobs.length) {
+      status(statusId, 'Não há páginas OCR ou sem motor registrado neste episódio.');
+      return;
+    }
+    const progress = $('library-translation-progress');
+    progress.max = jobs.length;
+    progress.value = 0;
+    progress.classList.remove('hidden');
+    const failures = [];
+    let translated = 0;
+    try {
+      for (let index = 0; index < jobs.length; index++) {
+        if (index) await wait(3000);
+        const { row, page, index: pageIndex } = jobs[index];
+        status(statusId, `Re-traduzindo com Gemini: página ${Number(row[pageCols.number]) || pageIndex + 1} (${index + 1}/${jobs.length})…`);
+        try {
+          const balloons = await translateBalloonsWithGemini(
+            page, apiKey, Number(row[pageCols.number]) || pageIndex + 1, jobs.length,
+            statusId, getSeriesGlossary(getComicSeriesId(comic))
+          );
+          const { error: updateError } = await client.from(config.tables.pages).update({
+            [pageCols.portuguese]: JSON.stringify({ version: 1, engine: 'gemini', balloons })
+          }).eq(pageCols.comicId, comic.id).eq(pageCols.number, row[pageCols.number]);
+          if (updateError) throw updateError;
+          translated++;
+        } catch (pageError) {
+          failures.push(`Página ${row[pageCols.number]}: ${pageError.message}`);
+        }
+        progress.value = index + 1;
+      }
+      await loadLibrary();
+      status(statusId, `${translated} página(s) re-traduzida(s) com Gemini.${failures.length ? ` Falhas: ${failures.join(' | ')}` : ''}`, failures.length > 0);
+    } finally {
+      progress.classList.add('hidden');
+    }
+  }
+  $('translate-pending-library').addEventListener('click', translatePendingLibrary);
+  $('stop-translate-library').addEventListener('click', () => {
+    state.libraryTranslationStop = true;
+    status('library-status', 'Parada solicitada. A tradução atual será concluída antes de interromper.');
+  });
+  async function translatePendingLibrary() {
+    const apiKey = $('gemini-key').value.trim();
+    const jobs = [];
+    $('translate-pending-library').disabled = true;
+    $('stop-translate-library').disabled = false;
+    $('library-translation-progress').classList.remove('hidden');
+    state.libraryTranslationStop = false;
+    try {
+      for (const comic of state.comics) {
+        const { data, error } = await client.from(config.tables.pages).select('*')
+          .eq(pageCols.comicId, comic.id).order(pageCols.number, { ascending: true });
+        if (error) throw error;
+        const comicPtBr = Boolean(comic.ptBr || comic.ptbr || comic.pt_br || comic.ja_em_ptbr);
+        for (const row of data || []) {
+          const page = libraryPageModel(row);
+          if (comicPtBr || page.ptBr || hasTranslatedBalloons(page)) continue;
+          jobs.push({ comic, row, page });
+        }
+      }
+
+      const progress = $('library-translation-progress');
+      progress.max = Math.max(1, jobs.length);
+      progress.value = 0;
+      if (!jobs.length) {
+        status('library-status', 'Não há páginas pendentes de tradução na biblioteca.');
+        return;
+      }
+      let translated = 0;
+      const failures = [];
+      for (let index = 0; index < jobs.length; index++) {
+        if (state.libraryTranslationStop) break;
+        if (index > 0) await wait(3000);
+        const { comic, row, page } = jobs[index];
+        const title = comic[comicCols.title] || comic.id;
+        status('library-status', `Traduzindo ${index + 1} de ${jobs.length}: ${title}, página ${row[pageCols.number]}…`);
+        try {
+          const result = await translatePageWithFallback(
+            page, apiKey, Number(row[pageCols.number]) || index + 1, jobs.length, 'library-status',
+            getSeriesGlossary(getComicSeriesId(comic))
+          );
+          const { error } = await client.from(config.tables.pages).update({
+            [pageCols.portuguese]: JSON.stringify({ version: 1, engine: result.engine, balloons: result.balloons })
+          }).eq(pageCols.comicId, comic.id).eq(pageCols.number, row[pageCols.number]);
+          if (error) throw error;
+          translated++;
+        } catch (error) {
+          failures.push(`${title}, página ${row[pageCols.number]}: ${error.message}`);
+        }
+        progress.value = index + 1;
+      }
+      await loadLibrary();
+      const stopped = state.libraryTranslationStop;
+      status('library-status', `${translated} página(s) traduzida(s).${stopped ? ' Processo interrompido.' : ''}${failures.length ? ` Falhas: ${failures.join(' | ')}` : ''}`, failures.length > 0);
+    } catch (error) {
+      status('library-status', `Falha na tradução pendente: ${error.message}`, true);
+    } finally {
+      $('translate-pending-library').disabled = false;
+      $('stop-translate-library').disabled = true;
+    }
+  }
+  $('check-image-links').addEventListener('click', checkLibraryImageLinks);
+  $('export-catalog-backup').addEventListener('click', exportCatalogBackup);
+  async function fetchAllRows(table) {
+    const pageSize = 1000;
+    const rows = [];
+    for (let offset = 0; ; offset += pageSize) {
+      let query = client.from(table).select('*');
+      query = table === config.tables.pages
+        ? query.order(pageCols.comicId, { ascending: true }).order(pageCols.number, { ascending: true })
+        : query.order('id', { ascending: true });
+      const { data, error } = await query.range(offset, offset + pageSize - 1);
+      if (error) throw error;
+      rows.push(...(data || []));
+      if (!data || data.length < pageSize) return rows;
+    }
+  }
+  async function exportCatalogBackup() {
+    const button = $('export-catalog-backup');
+    button.disabled = true;
+    status('library-status', 'Preparando backup completo do catálogo…');
+    try {
+      const [series, comics, pages] = await Promise.all([
+        fetchAllRows(config.tables.series),
+        fetchAllRows(config.tables.comics),
+        fetchAllRows(config.tables.pages)
+      ]);
+      const seriesGlossaries = {};
+      for (const item of series) {
+        const glossary = getSeriesGlossary(item[seriesCols.id]);
+        if (glossary) seriesGlossaries[String(item[seriesCols.id])] = glossary;
+      }
+      const pagesByComic = new Map();
+      for (const page of pages) {
+        const key = String(page[pageCols.comicId]);
+        if (!pagesByComic.has(key)) pagesByComic.set(key, []);
+        pagesByComic.get(key).push(page);
+      }
+      for (const comicPages of pagesByComic.values()) {
+        comicPages.sort((a, b) => Number(a[pageCols.number]) - Number(b[pageCols.number]));
+      }
+      const backup = {
+        format: 'quadrinhos-ia-catalog',
+        version: 1,
+        exportedAt: new Date().toISOString(),
+        localData: { seriesGlossaries },
+        tables: {
+          [config.tables.series]: series,
+          [config.tables.pages]: pages,
+          [config.tables.comics]: comics.map((comic) => ({
+            ...comic,
+            [config.tables.pages]: pagesByComic.get(String(comic.id)) || []
+          }))
+        }
+      };
+      const date = new Date().toISOString().slice(0, 10);
+      const url = URL.createObjectURL(new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `quadrinhos-ia-backup-${date}.json`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      status('library-status', `Backup completo exportado: ${series.length} série(s), ${comics.length} quadrinho(s) e ${pages.length} página(s).`);
+    } catch (error) {
+      status('library-status', `Não foi possível exportar o backup: ${error.message}`, true);
+    } finally { button.disabled = false; }
+  }
+  async function checkLibraryImageLinks() {
+    $('check-image-links').disabled = true;
+    state.brokenImageComics.clear();
+    const checks = [];
+    try {
+      for (const comic of state.comics) {
+        const cover = comic[comicCols.cover];
+        if (cover) checks.push({ comic, url: cover });
+        const { data, error } = await client.from(config.tables.pages).select(pageCols.image)
+          .eq(pageCols.comicId, comic.id).order(pageCols.number, { ascending: true });
+        if (error) throw error;
+        for (const row of data || []) if (row[pageCols.image]) checks.push({ comic, url: row[pageCols.image] });
+      }
+      let checked = 0;
+      let failures = 0;
+      const total = checks.length;
+      const worker = async () => {
+        while (checks.length) {
+          const check = checks.shift();
+          if (!check) return;
+          try {
+            const response = await fetch(imageProxyUrl(check.url), { cache: 'no-store' });
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            await response.blob();
+          } catch {
+            state.brokenImageComics.add(String(check.comic.id));
+            failures++;
+          }
+          checked++;
+          status('library-status', `Verificando imagens: ${checked} de ${total}…`);
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(4, checks.length) }, worker));
+      renderAdminLibrary();
+      status('library-status', `Verificação concluída: ${checked} imagem(ns) testada(s), ${failures} falha(s).`, failures > 0);
+    } catch (error) {
+      status('library-status', `Não foi possível verificar as imagens: ${error.message}`, true);
+    } finally {
+      $('check-image-links').disabled = false;
+    }
   }
   async function standardizeSeries(groupIndex) {
     const group = state.libraryGroups[groupIndex];
@@ -1442,12 +2040,16 @@
       if (!data?.length) throw new Error('Este quadrinho não tem páginas.');
       state.pages = data.map((page) => {
         const translation = page[pageCols.portuguese] || '';
+        const parsed = parsePageTranslation(translation);
+        const markedPtBr = translation === PT_BR_MARKER;
         return {
           src: page[pageCols.image],
           en: page[pageCols.english] || '',
-          pt: window.QIABalloons.isStructured(translation) ? '' : translation,
-          balloons: window.QIABalloons.parse(translation),
-          balloonMode: window.QIABalloons.isStructured(translation)
+          pt: parsed.structured || markedPtBr ? '' : translation,
+          balloons: parsed.balloons,
+          balloonMode: parsed.structured,
+          engine: parsed.engine,
+          ptBr: markedPtBr
         };
       });
       const comic = state.comics.find((item) => String(item.id) === String(id));

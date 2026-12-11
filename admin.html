@@ -76,7 +76,8 @@
       </section>
 
       <section id="tab-library" class="admin-panel hidden">
-        <div class="section-heading"><h2>Quadrinhos publicados</h2><button id="refresh-library" class="secondary-button">Atualizar</button></div>
+        <div class="section-heading"><h2>Quadrinhos publicados</h2><div class="library-tools"><button id="translate-pending-library" type="button" class="secondary-button">Traduzir pendentes da biblioteca</button><button id="stop-translate-library" type="button" class="secondary-button" disabled>Parar</button><button id="check-image-links" type="button" class="secondary-button">Verificar links das imagens</button><button id="export-catalog-backup" type="button" class="secondary-button">Exportar backup (.json)</button><button id="refresh-library" class="secondary-button">Atualizar</button></div></div>
+        <progress id="library-translation-progress" class="library-progress hidden" max="1" value="0"></progress>
         <div id="admin-library" class="admin-library"></div><p id="library-status" class="message"></p>
       </section>
 
@@ -87,6 +88,7 @@
           <label>Categoria / Gênero<input id="series-category" type="text" placeholder="Aventura, fantasia"></label>
           <label>Sinopse<textarea id="series-synopsis" rows="3"></textarea></label>
           <label>Capa (URL opcional)<input id="series-cover" type="url" placeholder="https://..."></label>
+          <label class="full-span">Glossário de termos e nomes<textarea id="series-glossary" rows="4" placeholder="Timothy = Timothy&#10;Milf Milk = Leite Milf"></textarea><small class="field-help">Um termo por linha. Salvo neste navegador e enviado ao Gemini em cada página da série.</small></label>
           <label>Status<select id="series-completion-status"><option value="Em andamento">Em andamento</option><option value="Completo">Completo</option></select></label>
           <div class="form-actions"><button id="save-series" type="submit" class="primary-button">Cadastrar série</button><button id="cancel-series-edit" type="button" class="secondary-button">Limpar formulário</button></div>
           <p id="series-admin-status" class="message" aria-live="polite"></p>
@@ -100,6 +102,16 @@
     <img id="preview-modal-image" alt="Prévia ampliada da página">
     <a id="preview-modal-link" target="_blank" rel="noopener noreferrer">Abrir URL original ↗</a>
   </div>
+  <div id="balloon-editor-modal" class="balloon-editor-modal hidden" role="dialog" aria-modal="true" aria-labelledby="balloon-editor-title">
+    <div class="balloon-editor-panel">
+      <header class="series-dialog-header"><h2 id="balloon-editor-title">Ajustar balões</h2><button id="close-balloon-editor" type="button" class="icon-button" aria-label="Fechar editor de balões">✕</button></header>
+      <p class="message">Arraste para reposicionar; use a alça no canto para ajustar o tamanho. Tab navega entre textos; Delete remove o balão selecionado.</p>
+      <div id="balloon-editor-stage" class="balloon-editor-stage"><img id="balloon-editor-image" alt="Página do quadrinho"><div id="balloon-editor-overlays"></div></div>
+      <p id="balloon-editor-empty" class="message hidden">Esta página ainda não tem balões. Clique em “Novo balão” e arraste sobre a imagem para criar uma caixa.</p>
+      <div id="balloon-editor-texts" class="balloon-editor-texts"></div>
+      <div class="form-actions"><button id="add-balloon-editor" type="button" class="secondary-button">+ Novo balão</button><button id="save-balloon-editor" type="button" class="primary-button">Salvar ajustes</button></div>
+    </div>
+  </div>
   <div id="comic-edit-modal" class="series-dialog hidden" role="dialog" aria-modal="true" aria-labelledby="comic-edit-title">
     <div class="series-dialog-panel">
       <header class="series-dialog-header"><h2 id="comic-edit-title">Editar episódio</h2><button id="close-comic-edit" type="button" class="icon-button" aria-label="Fechar edição">✕</button></header>
@@ -107,7 +119,7 @@
         <label>Título<input id="edit-comic-title" type="text" required></label>
         <label>Nº do Episódio<input id="edit-comic-order" type="number" min="1" step="1"></label>
         <label>Série<select id="edit-comic-series"><option value="">Nenhuma (Quadrinho avulso)</option></select></label>
-        <div class="form-actions"><button type="submit" class="primary-button">Salvar alterações</button><button id="cancel-comic-edit" type="button" class="secondary-button">Cancelar</button></div>
+        <div class="form-actions"><button id="retranslate-comic-pages" type="button" class="secondary-button">Re-traduzir páginas OCR com Gemini</button><button type="submit" class="primary-button">Salvar alterações</button><button id="cancel-comic-edit" type="button" class="secondary-button">Cancelar</button></div>
         <p id="comic-edit-status" class="message" aria-live="polite"></p>
       </form>
     </div>

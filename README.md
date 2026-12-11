@@ -53,12 +53,14 @@ As imagens importadas por link são salvas como URLs originais e servidas ao nav
 
 ## Funcionalidades
 
-- Vitrine responsiva com busca por título e filtro por categoria.
-- Leitor fullscreen com navegação por setas, zoom, página única/rolagem, legendas pt-BR e exportação PDF.
+- Vitrine responsiva com busca, hero rotativo, episódios recentes, filtros por status/gênero, ordenação e Minha Lista guardada no navegador.
+- Leitor fullscreen com navegação por setas, zoom, página única/rolagem contínua, auto-scroll, brilho ajustável, progresso de leitura, próximo episódio, legendas pt-BR e exportação PDF.
 - Painel com autenticação Supabase, importação de página via URL, revisão/ordenação/remoção de imagens, adição manual de URLs, campos do quadrinho, tradução MyMemory, PDF local e publicação.
 - Gestão de séries com status, cadastro/edição, sincronização do nome nos episódios e atalho para adicionar o próximo episódio.
 - Importador de séries com seleção de capítulos, rascunhos individuais e publicação em lote; cada episódio é ligado por `serie_id`, mantém o nome em `serie` e recebe `ordem_episodio`.
 - Vitrine lista as séries cadastradas e agrupa séries legadas, permite buscar por título/série e filtrar qualquer gênero/categoria. Os episódios são ordenados por `ordem_episodio`; o leitor oferece o próximo episódio ao terminar.
+- Glossário de termos por série guardado localmente e enviado ao Gemini; páginas traduzidas registram o motor (`gemini` ou `ocr`) no JSON de `texto_traduzido`, sem exigir colunas novas.
+- Editor visual para criar, reposicionar, redimensionar e revisar balões; reprocessamento seletivo de páginas OCR/sem motor e exportação do catálogo completo em JSON.
 - Extração de imagens de maior resolução: links para páginas individuais são extraídos em grupos de no máximo três requisições simultâneas e a imagem principal é selecionada por metadados, conteúdo principal e dimensões informadas.
 - Detecção/tradução de balões com Gemini e OCR Tesseract.js/MyMemory como fallback por página; páginas/capítulos marcados como pt-BR pulam a tradução.
 - Imagens do leitor com pré-carregamento das próximas duas páginas, retry de falhas e cache de borda de 24 horas no proxy.
@@ -71,11 +73,11 @@ O texto e as traduções detectadas são editáveis. O OCR gratuito usa Tesserac
 - `GET /api/scrape?url=https%3A%2F%2F...` retorna `type: "chapter"` com imagens/páginas ou `type: "series"` com `seriesTitle` e `chapters: [{ "title": "...", "url": "...", "coverUrl": "..." }]` quando detecta vários cards de capítulos na mesma origem.
 - `GET /api/scrape-page?url=https%3A%2F%2F...` retorna `{ "title": "...", "image": "...", "images": [...] }` para a imagem principal de uma página individual.
 - `GET /api/image-proxy?url=https%3A%2F%2F...&referer=https%3A%2F%2F...` devolve a imagem com `Access-Control-Allow-Origin: *`, `User-Agent` de navegador e `Referer` para contornar hotlink e permitir Canvas/PDF.
-- `POST /api/translate-page` recebe `{ "imageUrl": "...", "apiKey": "..." }` e retorna `{ "balloons": [{ "box_2d": [ymin, xmin, ymax, xmax], "original": "...", "translated": "..." }] }`.
+- `POST /api/translate-page` recebe a imagem (`imageData` Base64 ou `imageUrl`), `apiKey` e um `glossary` opcional; retorna `{ "balloons": [{ "box_2d": [ymin, xmin, ymax, xmax], "original": "...", "translated": "..." }] }`.
 
 As funções aceitam apenas HTTP/HTTPS e portas padrão, rejeitam IPs literais privados/reservados e nomes locais, validam cada redirecionamento e limitam o tamanho das respostas. Isso reduz risco de SSRF, mas não substitui controles de acesso. Como essas rotas são públicas no Pages, use-as para importar apenas conteúdo próprio ou para o qual você tenha autorização.
 
-A chave Gemini é inserida no painel e guardada no `localStorage` do navegador. Ela não é armazenada no GitHub nem em configuração pública; qualquer pessoa com acesso ao perfil/navegador pode, porém, inspecioná-la. Restrinja a chave no Google AI Studio e monitore seu uso. O botão Gemini exige a chave e exibe erros sem acionar OCR; o botão OCR usa Tesseract.js e MyMemory sem enviar nem usar a chave Gemini. Cada imagem enviada ao Gemini é limitada a 10 MB. O texto traduzido é salvo como JSON no campo `texto_traduzido`; leitores antigos que esperam texto simples devem usar uma versão atualizada do leitor.
+A chave Gemini é inserida no painel e guardada no `localStorage` do navegador. Ela não é armazenada no GitHub nem em configuração pública; qualquer pessoa com acesso ao perfil/navegador pode, porém, inspecioná-la. Restrinja a chave no Google AI Studio e monitore seu uso. O botão Gemini exige a chave e exibe erros sem acionar OCR; o botão OCR usa Tesseract.js e MyMemory sem enviar nem usar a chave Gemini. Cada imagem enviada ao Gemini é limitada a 10 MB. Balões e o motor de tradução são salvos como JSON no campo `texto_traduzido`; leitores antigos que esperam texto simples devem usar uma versão atualizada do leitor. Os glossários são locais ao navegador e acompanham o backup JSON exportado por ele.
 
 ## Notas de compatibilidade
 
