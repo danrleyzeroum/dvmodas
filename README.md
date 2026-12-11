@@ -21,7 +21,9 @@ Então abra <http://localhost:3000>. Esse servidor é apenas uma alternativa loc
 
 ## Supabase configurado
 
-As credenciais públicas (URL e chave `anon`) estão em [config.js](./config.js). O aplicativo usa estas tabelas existentes:
+As credenciais públicas (URL e chave `anon`) estão em [config.js](./config.js). Para habilitar a tradução Gemini em qualquer dispositivo sem salvar a chave no repositório, configure `GEMINI_API_KEY` como variável secreta nas configurações do ambiente do projeto Cloudflare Pages. O admin também permite salvar uma chave personalizada somente no `localStorage` do navegador e voltar à chave padrão do servidor.
+
+O aplicativo usa estas tabelas existentes:
 
 - Tabela `qia_series`
 - Tabela `qia_quadrinhos`
@@ -73,11 +75,12 @@ O texto e as traduções detectadas são editáveis. O OCR gratuito usa Tesserac
 - `GET /api/scrape?url=https%3A%2F%2F...` retorna `type: "chapter"` com imagens/páginas ou `type: "series"` com `seriesTitle` e `chapters: [{ "title": "...", "url": "...", "coverUrl": "..." }]` quando detecta vários cards de capítulos na mesma origem.
 - `GET /api/scrape-page?url=https%3A%2F%2F...` retorna `{ "title": "...", "image": "...", "images": [...] }` para a imagem principal de uma página individual.
 - `GET /api/image-proxy?url=https%3A%2F%2F...&referer=https%3A%2F%2F...` devolve a imagem com `Access-Control-Allow-Origin: *`, `User-Agent` de navegador e `Referer` para contornar hotlink e permitir Canvas/PDF.
-- `POST /api/translate-page` recebe a imagem (`imageData` Base64 ou `imageUrl`), `apiKey` e um `glossary` opcional; retorna `{ "balloons": [{ "box_2d": [ymin, xmin, ymax, xmax], "original": "...", "translated": "..." }] }`.
+- `GET /api/gemini-status` informa apenas `{ "hasDefaultKey": true|false }`, sem revelar a variável configurada.
+- `POST /api/translate-page` recebe a imagem (`imageData` Base64 ou `imageUrl`), uma `apiKey` personalizada opcional e um `glossary` opcional; envia a chave ao Google apenas pelo header `X-goog-api-key`, usa `GEMINI_API_KEY` do Pages como padrão e tenta `gemini-flash-latest`, `gemini-2.5-flash` e `gemini-2.5-flash-lite` em caso de sobrecarga. Erros do Google mantêm o status HTTP e a mensagem original no JSON.
 
 As funções aceitam apenas HTTP/HTTPS e portas padrão, rejeitam IPs literais privados/reservados e nomes locais, validam cada redirecionamento e limitam o tamanho das respostas. Isso reduz risco de SSRF, mas não substitui controles de acesso. Como essas rotas são públicas no Pages, use-as para importar apenas conteúdo próprio ou para o qual você tenha autorização.
 
-A chave Gemini é inserida no painel e guardada no `localStorage` do navegador. Ela não é armazenada no GitHub nem em configuração pública; qualquer pessoa com acesso ao perfil/navegador pode, porém, inspecioná-la. Restrinja a chave no Google AI Studio e monitore seu uso. O botão Gemini exige a chave e exibe erros sem acionar OCR; o botão OCR usa Tesseract.js e MyMemory sem enviar nem usar a chave Gemini. Cada imagem enviada ao Gemini é limitada a 10 MB. Balões e o motor de tradução são salvos como JSON no campo `texto_traduzido`; leitores antigos que esperam texto simples devem usar uma versão atualizada do leitor. Os glossários são locais ao navegador e acompanham o backup JSON exportado por ele.
+A chave Gemini padrão fica como segredo `GEMINI_API_KEY` no Cloudflare Pages e nunca é enviada ao navegador; a rota de status revela somente se ela existe. Uma chave personalizada pode ser salva no `localStorage` e é visível a quem tiver acesso ao perfil/navegador. Restrinja qualquer chave no Google AI Studio e monitore seu uso. O botão Gemini usa a chave personalizada quando preenchida ou a chave padrão do servidor quando o campo está vazio; erros da IA não acionam OCR no botão individual, enquanto os fluxos sequenciais podem usar o fallback existente. O botão OCR usa Tesseract.js e MyMemory sem enviar nem usar a chave Gemini. Cada imagem enviada ao Gemini é limitada a 10 MB. Balões e o motor de tradução são salvos como JSON no campo `texto_traduzido`; leitores antigos que esperam texto simples devem usar uma versão atualizada do leitor. Os glossários são locais ao navegador e acompanham o backup JSON exportado por ele.
 
 ## Notas de compatibilidade
 

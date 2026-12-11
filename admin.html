@@ -65,7 +65,16 @@
           <label class="full-span">Sinopse<textarea id="comic-synopsis" rows="3"></textarea></label>
           <label class="full-span">Capa (URL opcional)<input id="comic-cover" type="url" placeholder="Por padrão, usa a primeira página"></label>
           <label class="full-span ptbr-option"><input id="comic-ptbr" type="checkbox"> Já está em pt-BR (não traduzir)</label>
-          <label class="full-span">Chave da API do Gemini<input id="gemini-key" type="password" autocomplete="off" placeholder="AIza… ou AQ.…"><small class="field-help">Necessária apenas para “Traduzir com Gemini”. A chave fica salva apenas neste navegador. O OCR gratuito não usa esta chave.</small></label>
+          <div class="full-span gemini-key-setting">
+            <label for="gemini-key">Chave da API do Gemini</label>
+            <input id="gemini-key" type="password" autocomplete="off" placeholder="Usando chave fixa do servidor (digite aqui apenas se quiser trocar)">
+            <div class="gemini-key-actions">
+              <button id="save-gemini-key" type="button" class="secondary-button hidden">Salvar chave neste navegador</button>
+              <button id="reset-gemini-key" type="button" class="secondary-button hidden">Voltar para chave padrão</button>
+            </div>
+            <small class="field-help">Deixe vazio para usar a chave segura configurada no Cloudflare Pages, ou salve uma chave personalizada somente neste navegador. O OCR gratuito não usa chave.</small>
+            <p id="gemini-key-status" class="message" aria-live="polite"></p>
+          </div>
         </div>
         <label class="manual-urls">Adicionar URLs de imagens (uma por linha)<textarea id="manual-image-urls" rows="3" placeholder="https://.../pagina-1.jpg"></textarea></label>
         <button id="add-urls" class="secondary-button">Adicionar URLs</button>

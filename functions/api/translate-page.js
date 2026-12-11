@@ -2,7 +2,7 @@ import { jsonResponse, optionsResponse, ProxyError, proxyImage } from '../_lib/p
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_REQUEST_BYTES = 15 * 1024 * 1024;
-const GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
+const GEMINI_MODELS = ['gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'];
 
 function bytesToBase64(bytes) {
   let binary = '';
@@ -37,7 +37,7 @@ function parseBalloons(responseText) {
   });
 }
 
-export async function onRequestPost({ request }) {
+export async function onRequestPost({ request, env }) {
   const contentLength = Number(request.headers.get('Content-Length') || 0);
   if (contentLength > MAX_REQUEST_BYTES) return jsonResponse({ error: 'A requisição excede o limite permitido.' }, 413);
 
@@ -51,9 +51,13 @@ export async function onRequestPost({ request }) {
   const imageData = typeof body.imageData === 'string' ? body.imageData.trim() : '';
   const imageUrl = typeof body.imageUrl === 'string' ? body.imageUrl.trim() : '';
   const imageInput = imageData || imageUrl;
-  const apiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
+  const bodyApiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
+  const headerApiKey = request.headers.get('x-gemini-api-key')?.trim() || '';
+  const defaultApiKey = typeof env?.GEMINI_API_KEY === 'string' ? env.GEMINI_API_KEY.trim() : '';
+  const apiKey = bodyApiKey || headerApiKey || defaultApiKey;
   const glossary = typeof body.glossary === 'string' ? body.glossary.trim().slice(0, 6000) : '';
-  if (!imageInput || !apiKey) return jsonResponse({ error: 'Informe imageData (Base64) ou imageUrl e apiKey.' }, 400);
+  if (!imageInput) return jsonResponse({ error: 'Informe imageData (Base64) ou imageUrl.' }, 400);
+  if (!apiKey) return jsonResponse({ error: 'Configure GEMINI_API_KEY no Cloudflare Pages ou envie uma chave personalizada.' }, 503);
   if (imageInput.length > 14 * 1024 * 1024) return jsonResponse({ error: 'A imagem excede o limite de envio.' }, 413);
 
   let imageBytes;
@@ -118,7 +122,7 @@ export async function onRequestPost({ request }) {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey
+          'X-goog-api-key': apiKey
         },
         body: geminiRequestBody,
         signal: AbortSignal.timeout(35000)

@@ -7,7 +7,9 @@
     editingSeriesId: null, editingComicId: null, originalEditSeriesId: '', autoEpisodeTitle: '',
     seriesChangeToken: 0, editSeriesChangeToken: 0, returnToImportAfterSeriesSave: false,
     libraryTranslationStop: false, brokenImageComics: new Set(), visualEditPageIndex: null,
-    selectedVisualBalloonIndex: null, createVisualBalloon: false
+    selectedVisualBalloonIndex: null, createVisualBalloon: false,
+    hasDefaultGeminiKey: false, hasCustomGeminiKey: false, geminiStatusLoaded: false,
+    geminiStatusError: '', geminiStorageError: '', savedGeminiKey: ''
   };
   const $ = (id) => document.getElementById(id);
   const comicCols = config.columns.comic;
@@ -18,8 +20,11 @@
   const PT_BR_MARKER = '{"qia_ptbr":true}';
   let toastTimer;
 
-  try { $('gemini-key').value = localStorage.getItem(GEMINI_KEY_STORAGE) || ''; }
-  catch { status('publish-status', 'Não foi possível acessar o armazenamento local para a chave Gemini.', true); }
+  try {
+    $('gemini-key').value = localStorage.getItem(GEMINI_KEY_STORAGE) || '';
+    state.hasCustomGeminiKey = Boolean($('gemini-key').value);
+    state.savedGeminiKey = $('gemini-key').value;
+  } catch { state.geminiStorageError = 'Não foi possível acessar o armazenamento local para a chave Gemini.'; }
 
   function escapeHtml(value) {
     return String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
@@ -88,6 +93,56 @@
     node.textContent = text;
     node.classList.toggle('error', Boolean(isError));
     node.classList.toggle('success', Boolean(text && !isError && /sucesso/i.test(text)));
+  }
+  function setGeminiKeyStatus(text, kind = '') {
+    const node = $('gemini-key-status');
+    node.textContent = text;
+    node.classList.toggle('error', kind === 'error');
+    node.classList.toggle('success', kind === 'success');
+  }
+  function renderGeminiKeyStatus() {
+    const enteredKey = $('gemini-key').value.trim();
+    const hasUnsavedKey = Boolean(enteredKey) && enteredKey !== state.savedGeminiKey;
+    $('save-gemini-key').classList.toggle('hidden', !hasUnsavedKey);
+    $('reset-gemini-key').classList.toggle('hidden', !state.hasCustomGeminiKey);
+    if (hasUnsavedKey) {
+      setGeminiKeyStatus('Chave digitada. Salve para guardá-la neste navegador.');
+    } else if (state.hasCustomGeminiKey && !enteredKey && state.hasDefaultGeminiKey) {
+      setGeminiKeyStatus('Campo vazio: usando a chave fixa do servidor; a chave personalizada continua salva neste navegador.', 'success');
+    } else if (state.hasCustomGeminiKey && !enteredKey) {
+      setGeminiKeyStatus('A chave personalizada está salva, mas o campo está vazio. Restaure a chave salva ou digite outra para usar.', 'error');
+    } else if (state.hasCustomGeminiKey) {
+      setGeminiKeyStatus('Chave personalizada ativa neste navegador.', 'success');
+    } else if (state.hasDefaultGeminiKey) {
+      $('gemini-key').placeholder = 'Usando chave fixa do servidor (digite aqui apenas se quiser trocar)';
+      setGeminiKeyStatus(
+        state.geminiStorageError
+          ? `Chave fixa do servidor ativa (pronta em qualquer dispositivo). ${state.geminiStorageError}`
+          : 'Chave fixa do servidor ativa (pronta em qualquer dispositivo)',
+        'success'
+      );
+    } else if (state.geminiStatusError) {
+      setGeminiKeyStatus(state.geminiStatusError, 'error');
+    } else if (state.geminiStatusLoaded) {
+      $('gemini-key').placeholder = 'AIza… ou AQ.…';
+      setGeminiKeyStatus('Nenhuma chave fixa detectada. Configure GEMINI_API_KEY no Cloudflare ou salve uma chave personalizada.', 'error');
+    } else {
+      setGeminiKeyStatus('Verificando chave Gemini do servidor…');
+    }
+  }
+  async function loadGeminiStatus() {
+    try {
+      const response = await fetch('/api/gemini-status', { cache: 'no-store' });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || `Resposta HTTP ${response.status}`);
+      state.hasDefaultGeminiKey = Boolean(result.hasDefaultKey);
+      state.geminiStatusLoaded = true;
+      state.geminiStatusError = '';
+    } catch (error) {
+      state.geminiStatusError = `Não foi possível verificar a chave do servidor: ${error.message}`;
+      state.geminiStatusLoaded = true;
+    }
+    renderGeminiKeyStatus();
   }
   function toast(text) {
     const node = $('toast');
@@ -176,6 +231,7 @@
     setLoggedIn(null);
   });
   client.auth.onAuthStateChange((_event, session) => setLoggedIn(session));
+  loadGeminiStatus();
 
   function activateAdminTab(name) {
     document.querySelectorAll('.tab').forEach((tab) => tab.classList.toggle('active', tab.dataset.tab === name));
@@ -1205,23 +1261,20 @@
   }
   async function translatePageWithFallback(page, apiKey, pageNumber, pageCount, progressId = 'publish-status', glossary) {
     let geminiError = null;
-    if (apiKey) {
-      try {
-        const balloons = await translateBalloonsWithGemini(page, apiKey, pageNumber, pageCount, progressId, glossary);
-        return { balloons, engine: 'gemini' };
-      } catch (error) {
-        geminiError = error;
-      }
-    } else {
-      geminiError = new Error('Chave Gemini não informada');
+    try {
+      const balloons = await translateBalloonsWithGemini(page, apiKey, pageNumber, pageCount, progressId, glossary);
+      return { balloons, engine: 'gemini' };
+    } catch (error) {
+      geminiError = error;
     }
 
-    const attempts = geminiError.attempts || (apiKey ? 1 : 0);
-    status(progressId, `Página ${pageNumber}: Gemini indisponível ou falhou${attempts ? ` após ${attempts} tentativa(s)` : ''} — tentando OCR gratuito…`);
+    const attempts = geminiError.attempts || 1;
+    const geminiReason = geminiError.message || 'erro desconhecido';
+    status(progressId, `Página ${pageNumber}: Gemini falhou após ${attempts} tentativa(s). Motivo: ${geminiReason}. Tentando OCR gratuito…`);
     try {
       const balloons = await translateBalloonsWithOcr(page, pageNumber, pageCount);
-      status(progressId, `Página ${pageNumber}: ${apiKey ? `Gemini falhou após ${attempts} tentativa(s)` : 'Sem chave Gemini'} — traduzida com OCR.`);
-      return { balloons, engine: 'ocr' };
+      status(progressId, `Página ${pageNumber}: Gemini falhou após ${attempts} tentativa(s) (${geminiReason}) — traduzida com OCR.`);
+      return { balloons, engine: 'ocr', geminiError: geminiReason };
     } catch (ocrError) {
       throw new Error(`Gemini: ${geminiError.message}; OCR: ${ocrError.message}`);
     }
@@ -1268,10 +1321,6 @@
       status('publish-status', `Página ${index + 1} marcada como pt-BR; tradução ignorada.`);
       return;
     }
-    if (engine === 'gemini' && !apiKey) {
-      status('publish-status', 'Informe a chave da API do Gemini para traduzir esta página.', true);
-      return;
-    }
     const pageButtons = [...button.closest('.page-controls').querySelectorAll('button')];
     pageButtons.forEach((actionButton) => { actionButton.disabled = true; });
     setSeriesOpenButtonsDisabled(true);
@@ -1313,11 +1362,32 @@
   });
 
   $('gemini-key').addEventListener('input', () => {
+    renderGeminiKeyStatus();
+  });
+  $('save-gemini-key').addEventListener('click', () => {
+    const apiKey = $('gemini-key').value.trim();
+    if (!apiKey) {
+      setGeminiKeyStatus('Digite uma chave antes de salvar.', 'error');
+      return;
+    }
     try {
-      if ($('gemini-key').value.trim()) localStorage.setItem(GEMINI_KEY_STORAGE, $('gemini-key').value.trim());
-      else localStorage.removeItem(GEMINI_KEY_STORAGE);
+      localStorage.setItem(GEMINI_KEY_STORAGE, apiKey);
+      state.savedGeminiKey = apiKey;
+      state.hasCustomGeminiKey = true;
+      renderGeminiKeyStatus();
     } catch (error) {
-      status('publish-status', `Não foi possível salvar a chave no navegador: ${error.message}`, true);
+      setGeminiKeyStatus(`Não foi possível salvar a chave no navegador: ${error.message}`, 'error');
+    }
+  });
+  $('reset-gemini-key').addEventListener('click', () => {
+    try {
+      localStorage.removeItem(GEMINI_KEY_STORAGE);
+      $('gemini-key').value = '';
+      state.savedGeminiKey = '';
+      state.hasCustomGeminiKey = false;
+      renderGeminiKeyStatus();
+    } catch (error) {
+      setGeminiKeyStatus(`Não foi possível remover a chave personalizada: ${error.message}`, 'error');
     }
   });
   async function runBalloonTranslation(engine) {
@@ -1330,16 +1400,13 @@
       status('publish-status', 'Todas as páginas já têm balões traduzidos ou estão marcadas como pt-BR.');
       return;
     }
-    if (engine === 'gemini' && !apiKey) {
-      status('publish-status', 'Informe a chave da API do Gemini para usar este motor.', true);
-      return;
-    }
     const buttons = [$('translate-balloon-gemini'), $('translate-balloon-ocr')];
     const pageButtons = [...document.querySelectorAll('[data-action="translate-gemini"], [data-action="translate-ocr"]')];
     buttons.forEach((button) => { button.disabled = true; });
     pageButtons.forEach((button) => { button.disabled = true; });
     setSeriesOpenButtonsDisabled(true);
     const failures = [];
+    const fallbackReasons = [];
     let geminiPages = 0;
     let ocrPages = 0;
     try {
@@ -1353,7 +1420,10 @@
             balloons = result.balloons;
             page.engine = result.engine;
             if (result.engine === 'gemini') geminiPages++;
-            else ocrPages++;
+            else {
+              ocrPages++;
+              fallbackReasons.push(`Página ${index + 1}: ${result.geminiError}`);
+            }
           } else {
             status('publish-status', `Traduzindo com OCR gratuito — página ${index + 1} de ${state.pages.length}…`);
             balloons = await translateBalloonsWithOcr(page, index + 1, state.pages.length);
@@ -1374,9 +1444,9 @@
         ? `${geminiPages} com Gemini e ${ocrPages} com OCR`
         : 'OCR gratuito';
       if (failures.length) {
-        status('publish-status', `${count ? `${count} página(s) traduzida(s): ${label}. ` : ''}${skipped ? `${skipped} página(s) ignorada(s). ` : ''}Falhas: ${failures.join(' | ')}`, true);
+        status('publish-status', `${count ? `${count} página(s) traduzida(s): ${label}. ` : ''}${fallbackReasons.length ? `Falhas Gemini: ${fallbackReasons.join(' | ')}. ` : ''}${skipped ? `${skipped} página(s) ignorada(s). ` : ''}Falhas: ${failures.join(' | ')}`, true);
       } else {
-        status('publish-status', `${count} página(s) traduzida(s): ${label}. ${skipped ? `${skipped} página(s) já traduzida(s) ou pt-BR ignorada(s). ` : ''}Revise e edite os textos antes de publicar.`);
+        status('publish-status', `${count} página(s) traduzida(s): ${label}. ${fallbackReasons.length ? `Motivos do fallback Gemini→OCR: ${fallbackReasons.join(' | ')}. ` : ''}${skipped ? `${skipped} página(s) já traduzida(s) ou pt-BR ignorada(s). ` : ''}Revise e edite os textos antes de publicar.`);
         toast(engine === 'gemini' ? `Gemini e OCR: ${count} página(s) traduzida(s).` : `OCR: ${count} página(s) traduzida(s).`);
       }
     } finally {
@@ -1528,6 +1598,7 @@
     setSeriesOpenButtonsDisabled(true);
     const failures = [];
     const translationWarnings = [];
+    const geminiFallbacks = [];
     let imported = 0;
     try {
       const selectedSeries = getSeriesById($('comic-series').value);
@@ -1566,6 +1637,9 @@
                 page.balloonMode = true;
                 page.engine = result.engine;
                 page.pt = serializePageTranslation(page);
+                if (result.engine === 'ocr') {
+                  geminiFallbacks.push(`${chapter.title}, página ${pageIndex + 1}: ${result.geminiError}`);
+                }
                 chapter.pages = clonePages(pages);
                 chapter.loaded = true;
                 chapter.edited = true;
@@ -1602,7 +1676,7 @@
     }
     try {
       renderSeriesChapters();
-      status('series-status', `${imported} capítulo(s) importado(s).${translationWarnings.length ? ` Avisos de tradução (capítulos publicados sem essas traduções): ${translationWarnings.join(' | ')}.` : ''}${failures.length ? ` Falhas: ${failures.join(' | ')}` : ''}`, failures.length > 0);
+      status('series-status', `${imported} capítulo(s) importado(s).${geminiFallbacks.length ? ` Fallbacks Gemini→OCR: ${geminiFallbacks.join(' | ')}.` : ''}${translationWarnings.length ? ` Avisos de tradução (capítulos publicados sem essas traduções): ${translationWarnings.join(' | ')}.` : ''}${failures.length ? ` Falhas: ${failures.join(' | ')}` : ''}`, failures.length > 0);
       if (imported) toast(`${imported} capítulo(s) publicado(s) na série.`);
     } finally {
       button.disabled = false;
@@ -1779,10 +1853,6 @@
   });
   async function retranslateComicOcrPages(comicId, statusId) {
     const apiKey = $('gemini-key').value.trim();
-    if (!apiKey) {
-      status(statusId, 'Informe a chave da API do Gemini antes de reprocessar as páginas.', true);
-      return;
-    }
     const comic = state.comics.find((item) => String(item.id) === String(comicId));
     if (!comic) {
       status(statusId, 'O episódio não foi encontrado na biblioteca carregada.', true);
@@ -1864,6 +1934,7 @@
       }
       let translated = 0;
       const failures = [];
+      const fallbacks = [];
       for (let index = 0; index < jobs.length; index++) {
         if (state.libraryTranslationStop) break;
         if (index > 0) await wait(3000);
@@ -1875,6 +1946,9 @@
             page, apiKey, Number(row[pageCols.number]) || index + 1, jobs.length, 'library-status',
             getSeriesGlossary(getComicSeriesId(comic))
           );
+          if (result.engine === 'ocr') {
+            fallbacks.push(`${title}, página ${row[pageCols.number]}: ${result.geminiError}`);
+          }
           const { error } = await client.from(config.tables.pages).update({
             [pageCols.portuguese]: JSON.stringify({ version: 1, engine: result.engine, balloons: result.balloons })
           }).eq(pageCols.comicId, comic.id).eq(pageCols.number, row[pageCols.number]);
@@ -1887,7 +1961,7 @@
       }
       await loadLibrary();
       const stopped = state.libraryTranslationStop;
-      status('library-status', `${translated} página(s) traduzida(s).${stopped ? ' Processo interrompido.' : ''}${failures.length ? ` Falhas: ${failures.join(' | ')}` : ''}`, failures.length > 0);
+      status('library-status', `${translated} página(s) traduzida(s).${stopped ? ' Processo interrompido.' : ''}${fallbacks.length ? ` Fallbacks Gemini→OCR: ${fallbacks.join(' | ')}.` : ''}${failures.length ? ` Falhas: ${failures.join(' | ')}` : ''}`, failures.length > 0);
     } catch (error) {
       status('library-status', `Falha na tradução pendente: ${error.message}`, true);
     } finally {
