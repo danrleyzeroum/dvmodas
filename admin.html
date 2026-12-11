@@ -81,19 +81,11 @@
         <div class="pages-heading"><h3>Páginas <span id="page-count" class="count-pill">0</span></h3><span>Arraste para reordenar não disponível; use os controles de ordem.</span></div>
         <div id="import-pages" class="import-pages"></div>
         <div class="form-actions"><button id="translate-all" class="secondary-button">Traduzir textos (EN → pt-BR)</button><button id="translate-balloon-gemini" class="secondary-button">Traduzir com Gemini (IA)</button><button id="translate-balloon-ocr" class="secondary-button">Traduzir com OCR (Grátis)</button><button id="download-local" class="secondary-button">Baixar PDF localmente</button><button id="publish-comic" class="primary-button">Publicar no site</button></div>
-        <div id="translation-progress-panel" class="translation-progress hidden" aria-live="polite">
-          <div class="translation-progress-heading"><span id="translation-progress-label">Preparando tradução...</span><span id="translation-progress-percent">0%</span></div>
-          <div class="translation-progress-track" role="progressbar" aria-label="Progresso da tradução" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-            <div id="translation-progress-fill" class="translation-progress-fill"></div>
-          </div>
-          <button id="cancel-translation" type="button" class="secondary-button">Cancelar tradução</button>
-        </div>
         <p id="publish-status" class="message" aria-live="polite"></p>
       </section>
 
       <section id="tab-library" class="admin-panel hidden">
         <div class="section-heading"><h2>Quadrinhos publicados</h2><div class="library-tools"><button id="translate-pending-library" type="button" class="secondary-button">Traduzir pendentes da biblioteca</button><button id="stop-translate-library" type="button" class="secondary-button" disabled>Parar</button><button id="check-image-links" type="button" class="secondary-button">Verificar links das imagens</button><button id="export-catalog-backup" type="button" class="secondary-button">Exportar backup (.json)</button><button id="refresh-library" class="secondary-button">Atualizar</button></div></div>
-        <progress id="library-translation-progress" class="library-progress hidden" max="1" value="0"></progress>
         <div id="admin-library" class="admin-library"></div><p id="library-status" class="message"></p>
       </section>
 
@@ -140,6 +132,28 @@
       </form>
     </div>
   </div>
+  <aside id="translation-progress-panel" class="translation-dock hidden" aria-live="polite">
+    <div class="translation-dock-header">
+      <button id="translation-dock-toggle" type="button" aria-label="Minimizar fila de tradução" aria-expanded="true">Fila de tradução</button>
+      <div class="translation-dock-actions">
+        <span id="translation-queue-count" class="translation-queue-count"></span>
+        <button id="translation-dock-minimize" type="button" aria-label="Minimizar">−</button>
+        <button id="translation-dock-close" type="button" aria-label="Fechar painel">×</button>
+      </div>
+    </div>
+    <div id="translation-dock-body" class="translation-dock-body">
+      <div id="translation-active-item" class="translation-active-item">
+        <div id="translation-progress-label" class="translation-progress-label">Aguardando tradução...</div>
+        <div class="translation-progress-heading"><span>Progresso do item atual</span><span id="translation-progress-percent">0%</span></div>
+        <div class="translation-progress-track" role="progressbar" aria-label="Progresso do item atual" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <div id="translation-progress-fill" class="translation-progress-fill"></div>
+        </div>
+        <button id="cancel-translation" type="button" class="secondary-button">Cancelar</button>
+      </div>
+      <ol id="translation-queue-list" class="translation-queue-list"></ol>
+      <p id="translation-queue-summary" class="translation-queue-summary hidden"></p>
+    </div>
+  </aside>
   <div id="toast" class="toast" role="status"></div>
 </body>
 </html>

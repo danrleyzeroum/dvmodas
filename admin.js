@@ -6,8 +6,11 @@
     sourceUrl: '', seriesTitle: '', seriesChapters: [], activeSeriesChapter: null,
     editingSeriesId: null, editingComicId: null, originalEditSeriesId: '', autoEpisodeTitle: '',
     seriesChangeToken: 0, editSeriesChangeToken: 0, returnToImportAfterSeriesSave: false,
-    libraryTranslationStop: false, brokenImageComics: new Set(), visualEditPageIndex: null,
-    activeTranslation: null,
+    brokenImageComics: new Set(), visualEditPageIndex: null,
+    activeTranslation: null, translationQueue: [], translationQueueRunning: false,
+    translationQueueStats: null, translationDockClosed: false, translationDockTimer: null,
+    refreshLibraryAfterTranslationQueue: false, translationQueueDrainCallbacks: [],
+    lastTranslationQueueCompletedAt: 0,
     selectedVisualBalloonIndex: null, createVisualBalloon: false,
     hasDefaultGeminiKey: false, hasCustomGeminiKey: false, geminiStatusLoaded: false,
     geminiStatusError: '', geminiStorageError: '', savedGeminiKey: ''
@@ -95,52 +98,227 @@
     node.classList.toggle('error', Boolean(isError));
     node.classList.toggle('success', Boolean(text && !isError && /sucesso/i.test(text)));
   }
-  function startTranslationProgress(total, engine) {
-    if (state.activeTranslation && !state.activeTranslation.controller.signal.aborted) return null;
-    const active = { controller: new AbortController(), total: Math.max(1, total), completed: 0 };
-    state.activeTranslation = active;
+  function getPageQueueItem(page, engine) {
+    if (state.activeTranslation?.page === page && state.activeTranslation.engine === engine) return state.activeTranslation;
+    return state.translationQueue.find((item) => item.page === page && item.engine === engine) || null;
+  }
+  function pageActionButtonMarkup(page, index, engine) {
+    const queued = getPageQueueItem(page, engine);
+    const action = engine === 'gemini' ? 'translate-gemini' : 'translate-ocr';
+    const label = engine === 'gemini' ? 'Traduzir com IA' : 'Traduzir com OCR';
+    if (!queued) return `<button type="button" data-action="${action}" data-index="${index}">${label}</button>`;
+    const isActive = state.activeTranslation === queued;
+    const displayEngine = queued.progressEngine || engine;
+    const percent = Math.max(0, Math.min(100, Math.round(queued.percent || 0)));
+    const buttonText = isActive
+      ? displayEngine === 'gemini' ? 'Traduzindo com IA...' : `Lendo OCR ${percent}%...`
+      : 'Na fila...';
+    const spinner = isActive ? '<span class="translation-spinner" aria-hidden="true"></span>' : '';
+    return `<button type="button" data-action="${action}" data-index="${index}" class="${isActive ? 'is-translating' : ''}" disabled>${spinner}${buttonText}</button>`;
+  }
+  function renderTranslationDock() {
     const panel = $('translation-progress-panel');
-    panel.classList.remove('hidden', 'ocr', 'complete', 'error');
-    $('cancel-translation').disabled = false;
-    updateTranslationProgress('Preparando tradução...', 0, engine, active);
-    return active;
+    const active = state.activeTranslation;
+    const queuedItems = state.translationQueue;
+    const hasSummary = Boolean(state.translationQueueStats?.summary);
+    if (state.translationDockClosed || (!active && !queuedItems.length && !hasSummary)) {
+      panel.classList.add('hidden');
+      return;
+    }
+    panel.classList.remove('hidden');
+    panel.classList.toggle('ocr', (active?.progressEngine || active?.engine) === 'ocr');
+    panel.classList.toggle('complete', !active && hasSummary && !state.translationQueueStats.failed);
+    panel.classList.toggle('error', !active && hasSummary && Boolean(state.translationQueueStats.failed || state.translationQueueStats.cancelled));
+    $('translation-queue-count').textContent = `${active ? 1 : 0} ativo(s) · ${queuedItems.length} na fila`;
+    $('translation-active-item').classList.toggle('hidden', !active);
+    $('cancel-translation').disabled = !active || active.cancelable === false || active.controller.signal.aborted;
+    if (active) {
+      $('translation-progress-label').textContent = active.currentMessage || active.label;
+      $('translation-progress-percent').textContent = `${Math.round(active.percent || 0)}%`;
+      $('translation-progress-fill').style.width = `${Math.max(0, Math.min(100, active.percent || 0))}%`;
+      panel.querySelector('[role="progressbar"]').setAttribute('aria-valuenow', String(Math.round(active.percent || 0)));
+    }
+    $('translation-queue-list').innerHTML = queuedItems.map((item, index) => `
+      <li><span>#${index + (active ? 2 : 1)} • ${escapeHtml(item.label)}</span>
+        <button type="button" data-remove-translation="${escapeHtml(item.id)}" aria-label="Remover ${escapeHtml(item.label)} da fila">×</button></li>`).join('');
+    const summary = $('translation-queue-summary');
+    summary.textContent = state.translationQueueStats?.summary || '';
+    summary.classList.toggle('hidden', !hasSummary || Boolean(active || queuedItems.length));
+    $('translation-dock-toggle').setAttribute('aria-expanded', String(!panel.classList.contains('minimized')));
   }
   function updateTranslationProgress(message, pageFraction = 0, engine = 'gemini', active = state.activeTranslation) {
     if (!active || active !== state.activeTranslation) return;
-    const percent = Math.max(0, Math.min(100, Math.round(
-      ((active.completed + Math.max(0, Math.min(1, pageFraction))) / active.total) * 100
-    )));
-    const panel = $('translation-progress-panel');
-    panel.classList.toggle('ocr', engine === 'ocr');
-    $('translation-progress-label').textContent = message;
-    $('translation-progress-percent').textContent = `${percent}%`;
-    $('translation-progress-fill').style.width = `${percent}%`;
-    const track = panel.querySelector('[role="progressbar"]');
-    track.setAttribute('aria-valuenow', String(percent));
-  }
-  function completeTranslationProgress(message, kind = 'complete', active = state.activeTranslation) {
-    if (!active || active !== state.activeTranslation) return;
-    const panel = $('translation-progress-panel');
-    panel.classList.remove('ocr', 'complete', 'error');
-    panel.classList.add(kind);
-    $('translation-progress-label').textContent = message;
-    if (kind === 'complete') {
-      $('translation-progress-percent').textContent = '100%';
-      $('translation-progress-fill').style.width = '100%';
-      panel.querySelector('[role="progressbar"]').setAttribute('aria-valuenow', '100');
+    active.currentMessage = message;
+    active.percent = Math.max(0, Math.min(100, Math.round(pageFraction * 100)));
+    active.progressEngine = engine;
+    if (active.item) {
+      active.item.percent = active.percent;
+      active.item.progressEngine = engine;
     }
-    $('cancel-translation').disabled = true;
-    state.activeTranslation = null;
+    renderTranslationDock();
+    if (active.item) setTranslationQueueButton(active.item, 'active');
   }
+  function finishTranslationQueue() {
+    const stats = state.translationQueueStats || { translated: 0, failed: 0, cancelled: 0 };
+    const summary = `Fila concluída: ${stats.translated} página(s) traduzida(s)${stats.failed ? ` · ${stats.failed} falha(s)` : ''}${stats.cancelled ? ` · ${stats.cancelled} cancelada(s)` : ''}.`;
+    stats.summary = summary;
+    renderTranslationDock();
+    clearTimeout(state.translationDockTimer);
+    state.translationDockTimer = setTimeout(() => {
+      if (!state.activeTranslation && !state.translationQueue.length) {
+        state.translationQueueStats = null;
+        state.translationDockClosed = true;
+        renderTranslationDock();
+      }
+    }, 4000);
+  }
+  function setTranslationQueueButton(item, phase) {
+    if (!item.page || !['gemini', 'ocr'].includes(item.engine)) return;
+    const pageIndex = state.pages.indexOf(item.page);
+    if (pageIndex < 0) return;
+    const action = item.engine === 'gemini' ? 'translate-gemini' : 'translate-ocr';
+    const button = $('import-pages').querySelector(`.page-controls [data-action="${action}"][data-index="${pageIndex}"]`);
+    if (!button) return;
+    if (phase === 'done' || phase === 'error' || phase === 'cancelled' || phase === 'removed') {
+      button.disabled = false;
+      button.classList.remove('is-translating');
+      button.textContent = item.engine === 'gemini' ? 'Traduzir com IA' : 'Traduzir com OCR';
+      return;
+    }
+    button.disabled = true;
+    button.classList.toggle('is-translating', phase === 'active');
+    const displayEngine = item.progressEngine || item.engine;
+    const percent = Math.max(0, Math.min(100, Math.round(item.percent || 0)));
+    button.innerHTML = phase === 'active'
+      ? `<span class="translation-spinner" aria-hidden="true"></span>${displayEngine === 'gemini' ? 'Traduzindo com IA...' : `Lendo OCR ${percent}%...`}`
+      : 'Na fila...';
+  }
+  function enqueueTranslationJobs(items, onDrain) {
+    const queuedKeys = new Set(state.translationQueue.map((item) => item.dedupeKey).filter(Boolean));
+    if (state.activeTranslation?.dedupeKey) queuedKeys.add(state.activeTranslation.dedupeKey);
+    items = items.filter((item) => {
+      if (item.dedupeKey && queuedKeys.has(item.dedupeKey)) return false;
+      if (item.dedupeKey) queuedKeys.add(item.dedupeKey);
+      if (item.page && (state.activeTranslation?.page === item.page && state.activeTranslation.engine === item.engine ||
+          state.translationQueue.some((queued) => queued.page === item.page && queued.engine === item.engine))) return false;
+      return true;
+    });
+    if (!items.length) return 0;
+    if (state.translationDockTimer) clearTimeout(state.translationDockTimer);
+    if (!state.translationQueueRunning && !state.activeTranslation) {
+      state.translationQueueStats = { translated: 0, failed: 0, cancelled: 0, summary: '' };
+      state.translationQueueDrainCallbacks = [];
+    }
+    if (onDrain) state.translationQueueDrainCallbacks.push(onDrain);
+    state.translationDockClosed = false;
+    items.forEach((item) => {
+      item.id = `translation-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      item.percent = 0;
+      state.translationQueue.push(item);
+      setTranslationQueueButton(item, 'queued');
+    });
+    if (items.some((item) => item.group === 'library')) $('stop-translate-library').disabled = false;
+    renderTranslationDock();
+    if (!state.translationQueueRunning) void processTranslationQueue();
+    return items.length;
+  }
+  async function processTranslationQueue() {
+    if (state.translationQueueRunning) return;
+    state.translationQueueRunning = true;
+    try {
+      while (state.translationQueue.length) {
+        const item = state.translationQueue.shift();
+        const active = {
+          ...item,
+          item,
+          controller: new AbortController(),
+          cancelable: item.cancelable !== false,
+          currentMessage: item.activeLabel || item.label,
+          percent: 0
+        };
+        state.activeTranslation = active;
+        setTranslationQueueButton(item, 'active');
+        renderTranslationDock();
+        try {
+          if (state.lastTranslationQueueCompletedAt) {
+            const remaining = Math.max(0, 3000 - (Date.now() - state.lastTranslationQueueCompletedAt));
+            if (remaining > 0) {
+              const message = 'Aguardando intervalo seguro antes do próximo item...';
+              updateTranslationProgress(message, 0, item.engine, active);
+              await wait(remaining, active.controller.signal);
+            }
+          }
+          await item.run(active.controller.signal, (message, fraction, engine = item.engine) =>
+            updateTranslationProgress(message, fraction, engine, active), active);
+          if (active.controller.signal.aborted) throw new DOMException('Tradução cancelada.', 'AbortError');
+          active.percent = 100;
+          if (item.countsAsPage !== false) state.translationQueueStats.translated++;
+          item.onDone?.();
+        } catch (error) {
+          if (active.controller.signal.aborted || error.name === 'AbortError') {
+            state.translationQueueStats.cancelled++;
+            item.onCancel?.(error);
+          } else {
+            state.translationQueueStats.failed++;
+            item.onError?.(error);
+          }
+        } finally {
+          state.lastTranslationQueueCompletedAt = Date.now();
+          setTranslationQueueButton(item, active.controller.signal.aborted ? 'cancelled' : 'done');
+          state.activeTranslation = null;
+          if (state.pages.includes(item.page)) renderPages();
+          renderTranslationDock();
+        }
+      }
+      if (state.refreshLibraryAfterTranslationQueue) {
+        state.refreshLibraryAfterTranslationQueue = false;
+        try { await loadLibrary(); }
+        catch (error) { status('library-status', `Tradução finalizada, mas a biblioteca não pôde ser atualizada: ${error.message}`, true); }
+      }
+      const callbacks = state.translationQueueDrainCallbacks.splice(0);
+      for (const callback of callbacks) await callback(state.translationQueueStats);
+      $('stop-translate-library').disabled = true;
+      finishTranslationQueue();
+    } finally {
+      state.translationQueueRunning = false;
+    }
+  }
+  function removeTranslationQueueItem(id) {
+    const index = state.translationQueue.findIndex((item) => item.id === id);
+    if (index < 0) return;
+    const [item] = state.translationQueue.splice(index, 1);
+    setTranslationQueueButton(item, 'removed');
+    if (state.pages.includes(item.page)) renderPages();
+    renderTranslationDock();
+    if (!state.translationQueue.length && !state.activeTranslation && !state.translationQueueRunning) finishTranslationQueue();
+  }
+  $('translation-queue-list').addEventListener('click', (event) => {
+    const button = event.target.closest('[data-remove-translation]');
+    if (button) removeTranslationQueueItem(button.dataset.removeTranslation);
+  });
+  $('translation-dock-minimize').addEventListener('click', () => {
+    $('translation-progress-panel').classList.add('minimized');
+    renderTranslationDock();
+  });
+  $('translation-dock-toggle').addEventListener('click', () => {
+    $('translation-progress-panel').classList.remove('minimized');
+    state.translationDockClosed = false;
+    renderTranslationDock();
+  });
+  $('translation-dock-close').addEventListener('click', () => {
+    state.translationDockClosed = true;
+    $('translation-progress-panel').classList.add('hidden');
+  });
   function throwIfTranslationCancelled(signal) {
     if (signal?.aborted) throw new DOMException('Tradução cancelada.', 'AbortError');
   }
   function cancelTranslation() {
     const active = state.activeTranslation;
-    if (!active) return;
+    if (!active || active.cancelable === false) return;
     active.controller.abort();
     $('cancel-translation').disabled = true;
-    $('translation-progress-label').textContent = 'Cancelando tradução...';
+    active.currentMessage = 'Cancelando item atual...';
+    renderTranslationDock();
   }
   $('cancel-translation').addEventListener('click', cancelTranslation);
   function setGeminiKeyStatus(text, kind = '') {
@@ -1038,8 +1216,8 @@
         <div class="page-controls">
           <button type="button" data-action="up" data-index="${index}" aria-label="Mover para cima" ${index === 0 ? 'disabled' : ''}>↑</button>
           <button type="button" data-action="down" data-index="${index}" aria-label="Mover para baixo" ${index === state.pages.length - 1 ? 'disabled' : ''}>↓</button>
-          <button type="button" data-action="translate-gemini" data-index="${index}">Traduzir com IA</button>
-          <button type="button" data-action="translate-ocr" data-index="${index}">Traduzir com OCR</button>
+          ${pageActionButtonMarkup(page, index, 'gemini')}
+          ${pageActionButtonMarkup(page, index, 'ocr')}
           <button type="button" data-action="edit-balloons" data-index="${index}">Ajustar balões</button>
           <button type="button" data-action="remove" data-index="${index}" class="remove-page">Remover</button>
         </div>
@@ -1069,7 +1247,7 @@
       if (button.dataset.action === 'remove') {
         state.pages.splice(index, 1);
       } else if (button.dataset.action === 'translate-gemini' || button.dataset.action === 'translate-ocr') {
-        translateSinglePage(index, button, button.dataset.action === 'translate-gemini' ? 'gemini' : 'ocr');
+        translateSinglePage(index, button.dataset.action === 'translate-gemini' ? 'gemini' : 'ocr');
         return;
       } else if (button.dataset.action === 'edit-balloons') {
         openBalloonEditor(index);
@@ -1436,72 +1614,87 @@
     }
     throw new Error('Gemini excedeu o limite de tentativas.');
   }
-  async function translateSinglePage(index, button, engine) {
-    if (state.activeTranslation) return;
-    const apiKey = $('gemini-key').value.trim();
+  function enqueuePageTranslation(page, index, engine, { fallback = false, statusId = 'publish-status', glossary, prefix = '', enqueue = true } = {}) {
+    const pageNumber = index + 1;
+    const engineLabel = engine === 'gemini' ? 'IA Gemini' : 'OCR';
+    const item = {
+      page,
+      engine,
+      countsAsPage: true,
+      label: `${prefix ? `${prefix} - ` : ''}Página ${pageNumber} (${engineLabel})`,
+      activeLabel: `Traduzindo ${prefix ? `${prefix} - ` : ''}Página ${pageNumber} com ${engine === 'gemini' ? 'IA (Gemini)' : 'OCR'}...`,
+      run: async (signal, report, active) => {
+        const currentIndex = state.pages.indexOf(page);
+        if (currentIndex < 0) throw new Error('A página foi removida antes da tradução.');
+        const currentNumber = currentIndex + 1;
+        const pageCount = state.pages.length;
+        status(statusId, active.activeLabel);
+        let balloons;
+        if (engine === 'gemini') {
+          if (fallback) {
+            const result = await translatePageWithFallback(
+              page, $('gemini-key').value.trim(), currentNumber, pageCount, statusId,
+              glossary, signal, report
+            );
+            balloons = result.balloons;
+            page.engine = result.engine;
+          } else {
+            balloons = await translateBalloonsWithGemini(
+              page, $('gemini-key').value.trim(), currentNumber, pageCount,
+              statusId, glossary, signal, report
+            );
+            page.engine = 'gemini';
+          }
+        } else {
+          balloons = await translateBalloonsWithOcr(page, currentNumber, pageCount, statusId, signal, report);
+          page.engine = 'ocr';
+        }
+        throwIfTranslationCancelled(signal);
+        page.balloons = balloons;
+        page.balloonMode = true;
+        page.pt = serializePageTranslation(page);
+        saveActiveChapterDraft(true);
+        renderPages();
+        status(statusId, `Página ${currentNumber} traduzida com ${page.engine === 'gemini' ? 'Gemini' : 'OCR gratuito'}.`);
+        active.percent = 100;
+      },
+      onError: (error) => status(statusId, `Falha ao traduzir a página ${pageNumber}: ${error.message}`, true),
+      onCancel: () => status(statusId, `Tradução da página ${pageNumber} cancelada.`)
+    };
+    if (enqueue) enqueueTranslationJobs([item]);
+    return item;
+  }
+  function translateSinglePage(index, engine) {
     const page = state.pages[index];
+    if (!page) return;
     if (isPagePtBr(page)) {
       status('publish-status', `Página ${index + 1} marcada como pt-BR; tradução ignorada.`);
       return;
     }
-    const pageButtons = [...button.closest('.page-controls').querySelectorAll('button')];
-    const active = startTranslationProgress(1, engine);
-    if (!active) return;
-    const signal = active.controller.signal;
-    const originalButtonText = button.textContent;
-    pageButtons.forEach((actionButton) => { actionButton.disabled = true; });
-    button.classList.add('is-translating');
-    button.setAttribute('aria-busy', 'true');
-    button.innerHTML = `<span class="translation-spinner" aria-hidden="true"></span>${engine === 'gemini' ? 'Traduzindo com IA...' : 'Lendo OCR 0%...'}`;
-    setSeriesOpenButtonsDisabled(true);
-    try {
-      status('publish-status', `Traduzindo a página ${index + 1} com ${engine === 'gemini' ? 'Gemini' : 'OCR gratuito'}…`);
-      const report = (message, fraction, progressEngine) => {
-        updateTranslationProgress(message, fraction, progressEngine, active);
-        if (engine === 'ocr' || progressEngine === 'ocr') {
-          button.innerHTML = `<span class="translation-spinner" aria-hidden="true"></span>Lendo OCR ${Math.round(fraction * 100)}%...`;
-        }
-      };
-      const balloons = engine === 'gemini'
-        ? await translateBalloonsWithGemini(page, apiKey, index + 1, state.pages.length, 'publish-status', undefined, signal, report)
-        : await translateBalloonsWithOcr(page, index + 1, state.pages.length, 'publish-status', signal, report);
-      page.balloons = balloons;
-      page.balloonMode = true;
-      page.engine = engine;
-      page.pt = serializePageTranslation(page);
-      saveActiveChapterDraft(true);
-      renderPages();
-      status('publish-status', `Página ${index + 1} traduzida com ${engine === 'gemini' ? 'Gemini' : 'OCR gratuito'}.`);
-      active.completed = 1;
-      completeTranslationProgress('Tradução concluída.', 'complete', active);
-    } catch (error) {
-      const cancelled = signal.aborted || error.name === 'AbortError';
-      status('publish-status', cancelled ? 'Tradução cancelada.' : `Falha ao traduzir a página ${index + 1}: ${error.message}`, !cancelled);
-      completeTranslationProgress(cancelled ? 'Tradução cancelada.' : `Erro na página ${index + 1}: ${error.message}`, cancelled ? 'error' : 'error', active);
-    } finally {
-      button.classList.remove('is-translating');
-      button.removeAttribute('aria-busy');
-      pageButtons.forEach((actionButton) => { if (actionButton.isConnected) actionButton.disabled = false; });
-      if (button.isConnected) button.textContent = originalButtonText;
-      setSeriesOpenButtonsDisabled(false);
-    }
+    enqueuePageTranslation(page, index, engine);
   }
-  $('translate-all').addEventListener('click', async () => {
+  $('translate-all').addEventListener('click', () => {
     const candidates = state.pages.map((page, index) => ({ page, index }))
       .filter(({ page }) => !isPagePtBr(page) && page.en.trim() && !page.pt.trim());
     if (!candidates.length) { status('publish-status', 'Preencha o texto original nas páginas que deseja traduzir.'); return; }
-    $('translate-all').disabled = true;
-    setSeriesOpenButtonsDisabled(true);
-    for (let i = 0; i < candidates.length; i++) {
-      status('publish-status', `Traduzindo ${i + 1} de ${candidates.length}…`);
-      try { candidates[i].page.pt = await translate(candidates[i].page.en); }
-      catch (error) { status('publish-status', `A tradução da página ${candidates[i].index + 1} falhou: ${error.message}. Você pode preencher o texto manualmente.`, true); }
-    }
-    saveActiveChapterDraft(true);
-    renderPages();
-    $('translate-all').disabled = false;
-    setSeriesOpenButtonsDisabled(false);
-    status('publish-status', 'Tradução pronta. Revise as legendas antes de publicar.');
+    const episodeTitle = $('comic-title').value.trim() || 'Episódio';
+    const jobs = candidates.map(({ page, index }) => ({
+      page,
+      engine: 'mymemory',
+      countsAsPage: true,
+      label: `${episodeTitle} - Página ${index + 1} (MyMemory)`,
+      activeLabel: `Traduzindo ${episodeTitle} - Página ${index + 1} com MyMemory...`,
+      run: async (signal, report, active) => {
+        report(active.activeLabel, 0, 'gemini');
+        page.pt = await translate(page.en, signal);
+        throwIfTranslationCancelled(signal);
+        saveActiveChapterDraft(true);
+        renderPages();
+        report(`Página ${index + 1} traduzida com MyMemory.`, 1, 'gemini');
+      },
+      onError: (error) => status('publish-status', `A tradução da página ${index + 1} falhou: ${error.message}. Você pode preencher o texto manualmente.`, true)
+    }));
+    enqueueTranslationJobs(jobs, () => status('publish-status', 'Tradução pronta. Revise as legendas antes de publicar.'));
   });
 
   $('gemini-key').addEventListener('input', () => {
@@ -1533,9 +1726,7 @@
       setGeminiKeyStatus(`Não foi possível remover a chave personalizada: ${error.message}`, 'error');
     }
   });
-  async function runBalloonTranslation(engine) {
-    if (state.activeTranslation) return;
-    const apiKey = engine === 'gemini' ? $('gemini-key').value.trim() : '';
+  function runBalloonTranslation(engine) {
     if (!state.pages.length) { status('publish-status', 'Adicione ao menos uma página antes de traduzir.', true); return; }
     const pages = state.pages.map((page, index) => ({ page, index }))
       .filter(({ page }) => !isPagePtBr(page) && !hasTranslatedBalloons(page));
@@ -1544,89 +1735,18 @@
       status('publish-status', 'Todas as páginas já têm balões traduzidos ou estão marcadas como pt-BR.');
       return;
     }
-    const active = startTranslationProgress(pages.length, engine);
-    if (!active) return;
-    const signal = active.controller.signal;
-    const buttons = [$('translate-balloon-gemini'), $('translate-balloon-ocr')];
-    const pageButtons = [...document.querySelectorAll('[data-action="translate-gemini"], [data-action="translate-ocr"]')];
-    buttons.forEach((button) => { button.disabled = true; });
-    pageButtons.forEach((button) => { button.disabled = true; });
-    setSeriesOpenButtonsDisabled(true);
-    const failures = [];
-    const fallbackReasons = [];
-    let geminiPages = 0;
-    let ocrPages = 0;
-    try {
-      for (let workIndex = 0; workIndex < pages.length; workIndex++) {
-        if (signal.aborted) break;
-        if (workIndex > 0) await wait(3000, signal);
-        const { page, index } = pages[workIndex];
-        const report = (message, fraction, progressEngine) => {
-          status('publish-status', message);
-          updateTranslationProgress(message, fraction, progressEngine, active);
-        };
-        try {
-          let balloons;
-          if (engine === 'gemini') {
-            const result = await translatePageWithFallback(
-              page, apiKey, index + 1, state.pages.length, 'publish-status',
-              getSeriesGlossary($('comic-series').value), signal, report
-            );
-            balloons = result.balloons;
-            page.engine = result.engine;
-            if (result.engine === 'gemini') geminiPages++;
-            else {
-              ocrPages++;
-              fallbackReasons.push(`Página ${index + 1}: ${result.geminiError}`);
-            }
-          } else {
-            const message = `Executando OCR local na página ${index + 1}/${state.pages.length}...`;
-            status('publish-status', message);
-            report(message, 0, 'ocr');
-            balloons = await translateBalloonsWithOcr(page, index + 1, state.pages.length, 'publish-status', signal, report);
-            page.engine = 'ocr';
-            ocrPages++;
-          }
-          page.balloons = balloons;
-          page.balloonMode = true;
-          page.pt = serializePageTranslation(page);
-          saveActiveChapterDraft(true);
-        } catch (error) {
-          if (signal.aborted || error.name === 'AbortError') break;
-          failures.push(`Página ${index + 1}: ${error.message}`);
-        } finally {
-          if (!signal.aborted) {
-            active.completed = workIndex + 1;
-            updateTranslationProgress(`Página ${index + 1}/${state.pages.length} concluída.`, 0, engine, active);
-          }
-        }
-      }
-      renderPages();
-      const count = engine === 'gemini' ? geminiPages + ocrPages : ocrPages;
-      const label = engine === 'gemini'
-        ? `${geminiPages} com Gemini e ${ocrPages} com OCR`
-        : 'OCR gratuito';
-      if (failures.length) {
-        status('publish-status', `${count ? `${count} página(s) traduzida(s): ${label}. ` : ''}${fallbackReasons.length ? `Falhas Gemini: ${fallbackReasons.join(' | ')}. ` : ''}${skipped ? `${skipped} página(s) ignorada(s). ` : ''}Falhas: ${failures.join(' | ')}`, true);
-      } else {
-        status('publish-status', `${count} página(s) traduzida(s): ${label}. ${fallbackReasons.length ? `Motivos do fallback Gemini→OCR: ${fallbackReasons.join(' | ')}. ` : ''}${skipped ? `${skipped} página(s) já traduzida(s) ou pt-BR ignorada(s). ` : ''}${signal.aborted ? 'Tradução cancelada.' : 'Revise e edite os textos antes de publicar.'}`);
-        if (!signal.aborted) toast(engine === 'gemini' ? `Gemini e OCR: ${count} página(s) traduzida(s).` : `OCR: ${count} página(s) traduzida(s).`);
-      }
-      completeTranslationProgress(
-        signal.aborted ? `Tradução cancelada após ${active.completed} de ${pages.length} página(s).` :
-          failures.length ? `Tradução finalizada com ${failures.length} falha(s).` : 'Tradução concluída.',
-        signal.aborted || failures.length ? 'error' : 'complete',
-        active
-      );
-    } catch (error) {
-      const cancelled = signal.aborted || error.name === 'AbortError';
-      status('publish-status', cancelled ? 'Tradução cancelada.' : `Falha na tradução: ${error.message}`, !cancelled);
-      completeTranslationProgress(cancelled ? `Tradução cancelada após ${active.completed} de ${pages.length} página(s).` : `Falha na tradução: ${error.message}`, 'error', active);
-    } finally {
-      buttons.forEach((button) => { button.disabled = false; });
-      pageButtons.forEach((button) => { if (button.isConnected) button.disabled = false; });
-      setSeriesOpenButtonsDisabled(false);
-    }
+    const episodeTitle = $('comic-title').value.trim() || 'Episódio';
+    let glossary = '';
+    try { if (engine === 'gemini') glossary = getSeriesGlossary($('comic-series').value); }
+    catch (error) { status('publish-status', `Não foi possível carregar o glossário da série: ${error.message}`, true); return; }
+    const jobs = pages.map(({ page, index }) => enqueuePageTranslation(page, index, engine, {
+      fallback: engine === 'gemini',
+      glossary,
+      prefix: episodeTitle,
+      enqueue: false
+    }));
+    const queued = enqueueTranslationJobs(jobs);
+    status('publish-status', `${queued} página(s) adicionada(s) à fila de tradução.${skipped ? ` ${skipped} página(s) já traduzidas ou pt-BR foram ignoradas.` : ''}`);
   }
   $('translate-balloon-gemini').addEventListener('click', () => runBalloonTranslation('gemini'));
   $('translate-balloon-ocr').addEventListener('click', () => runBalloonTranslation('ocr'));
@@ -1763,7 +1883,6 @@
     const chapters = state.seriesChapters.filter((chapter) => chapter.selected);
     const autoTranslate = $('series-auto-translate').checked;
     const batchIsPtBr = $('series-ptbr').checked;
-    const apiKey = autoTranslate ? $('gemini-key').value.trim() : '';
     if (!chapters.length) { status('series-status', 'Marque ao menos um capítulo para importar.', true); return; }
     const button = $('import-series-selected');
     button.disabled = true;
@@ -1789,6 +1908,99 @@
       }
       let nextEpisodeOrder = await getNextEpisodeOrder(chapterImportSeries[seriesCols.id]);
       $('episode-order').value = String(nextEpisodeOrder);
+      if (autoTranslate) {
+        const queueJobs = [];
+        for (let chapterIndex = 0; chapterIndex < chapters.length; chapterIndex++) {
+          const chapter = chapters[chapterIndex];
+          try {
+            status('series-status', `Preparando capítulo ${chapterIndex + 1}/${chapters.length}: ${chapter.title}...`);
+            const draft = await loadChapterDraft(chapter, 'series-status');
+            const pages = draft.pages;
+            if (!batchIsPtBr && !chapter.ptBr) {
+              pages.forEach((page, pageIndex) => {
+                if (isPagePtBr(page, false, false) || hasTranslatedBalloons(page)) return;
+                const pageNumber = pageIndex + 1;
+                queueJobs.push({
+                  page,
+                  engine: 'gemini',
+                  group: 'series-import',
+                  countsAsPage: true,
+                  label: `${chapter.title} - Página ${pageNumber}/${pages.length} (Gemini + OCR)`,
+                  activeLabel: `Traduzindo ${chapter.title} - Página ${pageNumber}/${pages.length} com Gemini...`,
+                  run: async (signal, report) => {
+                    const result = await translatePageWithFallback(
+                      page, $('gemini-key').value.trim(), pageNumber, pages.length, 'series-status',
+                      getSeriesGlossary(chapterImportSeries[seriesCols.id]), signal, report
+                    );
+                    throwIfTranslationCancelled(signal);
+                    page.balloons = result.balloons;
+                    page.balloonMode = true;
+                    page.engine = result.engine;
+                    page.pt = serializePageTranslation(page);
+                    chapter.pages = clonePages(pages);
+                    chapter.loaded = true;
+                    chapter.edited = true;
+                    updateChapterEditedBadge(chapter);
+                    if (result.engine === 'ocr') geminiFallbacks.push(`${chapter.title}, página ${pageNumber}`);
+                  },
+                  onError: (error) => {
+                    translationWarnings.push(`${chapter.title}, página ${pageNumber}: ${error.message}`);
+                    status('series-status', `${chapter.title}, página ${pageNumber}: tradução falhou; o capítulo seguirá para publicação sem essa tradução.`, true);
+                  },
+                  onCancel: () => translationWarnings.push(`${chapter.title}, página ${pageNumber}: tradução cancelada`)
+                });
+              });
+            }
+            queueJobs.push({
+              group: 'series-import',
+              countsAsPage: false,
+              cancelable: false,
+              label: `Publicar ${chapter.title}`,
+              activeLabel: `Publicando ${chapter.title}...`,
+              run: async (signal) => {
+                throwIfTranslationCancelled(signal);
+                const episodeOrder = nextEpisodeOrder;
+                await publishComicRecord({
+                  title: chapter.title || draft.title,
+                  seriesId: chapterImportSeries[seriesCols.id],
+                  seriesName: chapterImportSeries[seriesCols.name],
+                  episodeOrder,
+                  category: $('comic-category').value.trim() || chapterImportSeries[seriesCols.category],
+                  synopsis: chapter.sinopse || '',
+                  cover: chapter.coverUrl || pages[0]?.src,
+                  pages,
+                  skipTranslation: batchIsPtBr || chapter.ptBr
+                });
+                chapter.selected = false;
+                imported++;
+                nextEpisodeOrder++;
+                renderSeriesChapters();
+              },
+              onError: (error) => failures.push(`${chapter.title}: ${error.message}`)
+            });
+          } catch (error) {
+            failures.push(`${chapter.title}: ${error.message}`);
+          }
+        }
+        if (queueJobs.length) {
+          state.refreshLibraryAfterTranslationQueue = true;
+          enqueueTranslationJobs(queueJobs, async () => {
+            renderSeriesChapters();
+            status('series-status', `${imported} capítulo(s) importado(s).${geminiFallbacks.length ? ` Fallback Gemini→OCR em ${geminiFallbacks.join(' | ')}.` : ''}${translationWarnings.length ? ` Avisos de tradução: ${translationWarnings.join(' | ')}.` : ''}${failures.length ? ` Falhas: ${failures.join(' | ')}` : ''}`, failures.length > 0);
+            if (imported) toast(`${imported} capítulo(s) publicado(s) na série.`);
+            button.disabled = false;
+          });
+          status('series-status', `${queueJobs.filter((job) => job.countsAsPage).length} página(s) e ${chapters.length} capítulo(s) adicionados à fila de tradução/publicação.`);
+          $('rename-series-episodes').disabled = false;
+          setSeriesOpenButtonsDisabled(false);
+          return;
+        }
+        button.disabled = false;
+        $('rename-series-episodes').disabled = false;
+        setSeriesOpenButtonsDisabled(false);
+        status('series-status', `Nenhum capítulo pôde ser preparado para a fila.${failures.length ? ` Falhas: ${failures.join(' | ')}` : ''}`, true);
+        return;
+      }
       for (let chapterIndex = 0; chapterIndex < chapters.length; chapterIndex++) {
         if (chapterIndex > 0) await wait(3000);
         const chapter = chapters[chapterIndex];
@@ -1796,33 +2008,6 @@
           status('series-status', `Importando capítulo ${chapterIndex + 1} de ${chapters.length}: ${chapter.title}…`);
           const draft = await loadChapterDraft(chapter, 'series-status');
           const pages = draft.pages;
-          if (autoTranslate) {
-            for (let pageIndex = 0; pageIndex < pages.length; pageIndex++) {
-              if (pageIndex > 0) await wait(3000);
-              const page = pages[pageIndex];
-              if (isPagePtBr(page, batchIsPtBr || chapter.ptBr, false) || hasTranslatedBalloons(page)) continue;
-              try {
-                const result = await translatePageWithFallback(
-                  page, apiKey, pageIndex + 1, pages.length, 'series-status',
-                  getSeriesGlossary(chapterImportSeries[seriesCols.id])
-                );
-                page.balloons = result.balloons;
-                page.balloonMode = true;
-                page.engine = result.engine;
-                page.pt = serializePageTranslation(page);
-                if (result.engine === 'ocr') {
-                  geminiFallbacks.push(`${chapter.title}, página ${pageIndex + 1}: ${result.geminiError}`);
-                }
-                chapter.pages = clonePages(pages);
-                chapter.loaded = true;
-                chapter.edited = true;
-                updateChapterEditedBadge(chapter);
-              } catch (error) {
-                translationWarnings.push(`${chapter.title}, página ${pageIndex + 1}: ${error.message}`);
-                status('series-status', `${chapter.title}, página ${pageIndex + 1}: Gemini e OCR falharam; o capítulo será publicado sem essa tradução.`);
-              }
-            }
-          }
           await publishComicRecord({
             title: chapter.title || draft.title,
             seriesId: chapterImportSeries[seriesCols.id],
@@ -2024,8 +2209,53 @@
     catch (error) { status('comic-edit-status', `Falha ao re-traduzir páginas: ${error.message}`, true); }
     finally { $('retranslate-comic-pages').disabled = false; }
   });
+  function makeLibraryTranslationJob({ comic, row, page, pageNumber, pageCount, fallback, statusId }) {
+    const title = comic[comicCols.title] || comic.id;
+    return {
+      page,
+      engine: 'gemini',
+      group: 'library',
+      dedupeKey: `library:${comic.id}:${row[pageCols.number]}`,
+      countsAsPage: true,
+      label: `${title} - Página ${pageNumber}/${pageCount} (${fallback ? 'Gemini + OCR' : 'IA Gemini'})`,
+      activeLabel: `Traduzindo ${title} - Página ${pageNumber}/${pageCount} com Gemini...`,
+      run: async (signal, report, active) => {
+        let result;
+        result = fallback
+          ? await translatePageWithFallback(
+            page, $('gemini-key').value.trim(), pageNumber, pageCount, statusId,
+            getSeriesGlossary(getComicSeriesId(comic)), signal, report
+          )
+          : {
+            balloons: await translateBalloonsWithGemini(
+              page, $('gemini-key').value.trim(), pageNumber, pageCount, statusId,
+              getSeriesGlossary(getComicSeriesId(comic)), signal, report
+            ),
+            engine: 'gemini'
+          };
+        throwIfTranslationCancelled(signal);
+        active.cancelable = false;
+        renderTranslationDock();
+        try {
+          const { error } = await client.from(config.tables.pages).update({
+            [pageCols.portuguese]: JSON.stringify({ version: 1, engine: result.engine, balloons: result.balloons })
+          }).eq(pageCols.comicId, comic.id).eq(pageCols.number, row[pageCols.number]);
+          if (error) throw error;
+        } finally {
+          active.cancelable = true;
+          renderTranslationDock();
+        }
+        if (result.engine === 'ocr') {
+          status(statusId, `${title}, página ${pageNumber}: traduzida com OCR após falha do Gemini.`);
+        } else {
+          status(statusId, `${title}, página ${pageNumber}: traduzida com Gemini.`);
+        }
+      },
+      onError: (error) => status(statusId, `${title}, página ${pageNumber}: ${error.message}`, true),
+      onCancel: () => status(statusId, `${title}, página ${pageNumber}: tradução cancelada.`)
+    };
+  }
   async function retranslateComicOcrPages(comicId, statusId) {
-    const apiKey = $('gemini-key').value.trim();
     const comic = state.comics.find((item) => String(item.id) === String(comicId));
     if (!comic) {
       status(statusId, 'O episódio não foi encontrado na biblioteca carregada.', true);
@@ -2041,50 +2271,27 @@
       status(statusId, 'Não há páginas OCR ou sem motor registrado neste episódio.');
       return;
     }
-    const progress = $('library-translation-progress');
-    progress.max = jobs.length;
-    progress.value = 0;
-    progress.classList.remove('hidden');
-    const failures = [];
-    let translated = 0;
-    try {
-      for (let index = 0; index < jobs.length; index++) {
-        if (index) await wait(3000);
-        const { row, page, index: pageIndex } = jobs[index];
-        status(statusId, `Re-traduzindo com Gemini: página ${Number(row[pageCols.number]) || pageIndex + 1} (${index + 1}/${jobs.length})…`);
-        try {
-          const balloons = await translateBalloonsWithGemini(
-            page, apiKey, Number(row[pageCols.number]) || pageIndex + 1, jobs.length,
-            statusId, getSeriesGlossary(getComicSeriesId(comic))
-          );
-          const { error: updateError } = await client.from(config.tables.pages).update({
-            [pageCols.portuguese]: JSON.stringify({ version: 1, engine: 'gemini', balloons })
-          }).eq(pageCols.comicId, comic.id).eq(pageCols.number, row[pageCols.number]);
-          if (updateError) throw updateError;
-          translated++;
-        } catch (pageError) {
-          failures.push(`Página ${row[pageCols.number]}: ${pageError.message}`);
-        }
-        progress.value = index + 1;
-      }
-      await loadLibrary();
-      status(statusId, `${translated} página(s) re-traduzida(s) com Gemini.${failures.length ? ` Falhas: ${failures.join(' | ')}` : ''}`, failures.length > 0);
-    } finally {
-      progress.classList.add('hidden');
-    }
+    const title = comic[comicCols.title] || comic.id;
+    enqueueTranslationJobs(jobs.map(({ row, page, index: pageIndex }) => makeLibraryTranslationJob({
+      comic, row, page, pageNumber: Number(row[pageCols.number]) || pageIndex + 1,
+      pageCount: jobs.length, fallback: false, statusId
+    })));
+    state.refreshLibraryAfterTranslationQueue = true;
+    status(statusId, `${jobs.length} página(s) de "${title}" adicionada(s) à fila para re-tradução com Gemini.`);
   }
   $('translate-pending-library').addEventListener('click', translatePendingLibrary);
   $('stop-translate-library').addEventListener('click', () => {
-    state.libraryTranslationStop = true;
-    status('library-status', 'Parada solicitada. A tradução atual será concluída antes de interromper.');
+    const removed = state.translationQueue.filter((item) => item.group === 'library');
+    state.translationQueue = state.translationQueue.filter((item) => item.group !== 'library');
+    removed.forEach((item) => setTranslationQueueButton(item, 'removed'));
+    const activeLibraryJob = state.activeTranslation?.group === 'library';
+    if (activeLibraryJob) cancelTranslation();
+    renderTranslationDock();
+    status('library-status', `${removed.length} página(s) da biblioteca removida(s) da fila.${activeLibraryJob ? ' Item ativo cancelando.' : ''}`);
   });
   async function translatePendingLibrary() {
-    const apiKey = $('gemini-key').value.trim();
     const jobs = [];
     $('translate-pending-library').disabled = true;
-    $('stop-translate-library').disabled = false;
-    $('library-translation-progress').classList.remove('hidden');
-    state.libraryTranslationStop = false;
     try {
       for (const comic of state.comics) {
         const { data, error } = await client.from(config.tables.pages).select('*')
@@ -2098,48 +2305,21 @@
         }
       }
 
-      const progress = $('library-translation-progress');
-      progress.max = Math.max(1, jobs.length);
-      progress.value = 0;
       if (!jobs.length) {
         status('library-status', 'Não há páginas pendentes de tradução na biblioteca.');
         return;
       }
-      let translated = 0;
-      const failures = [];
-      const fallbacks = [];
-      for (let index = 0; index < jobs.length; index++) {
-        if (state.libraryTranslationStop) break;
-        if (index > 0) await wait(3000);
-        const { comic, row, page } = jobs[index];
-        const title = comic[comicCols.title] || comic.id;
-        status('library-status', `Traduzindo ${index + 1} de ${jobs.length}: ${title}, página ${row[pageCols.number]}…`);
-        try {
-          const result = await translatePageWithFallback(
-            page, apiKey, Number(row[pageCols.number]) || index + 1, jobs.length, 'library-status',
-            getSeriesGlossary(getComicSeriesId(comic))
-          );
-          if (result.engine === 'ocr') {
-            fallbacks.push(`${title}, página ${row[pageCols.number]}: ${result.geminiError}`);
-          }
-          const { error } = await client.from(config.tables.pages).update({
-            [pageCols.portuguese]: JSON.stringify({ version: 1, engine: result.engine, balloons: result.balloons })
-          }).eq(pageCols.comicId, comic.id).eq(pageCols.number, row[pageCols.number]);
-          if (error) throw error;
-          translated++;
-        } catch (error) {
-          failures.push(`${title}, página ${row[pageCols.number]}: ${error.message}`);
-        }
-        progress.value = index + 1;
-      }
-      await loadLibrary();
-      const stopped = state.libraryTranslationStop;
-      status('library-status', `${translated} página(s) traduzida(s).${stopped ? ' Processo interrompido.' : ''}${fallbacks.length ? ` Fallbacks Gemini→OCR: ${fallbacks.join(' | ')}.` : ''}${failures.length ? ` Falhas: ${failures.join(' | ')}` : ''}`, failures.length > 0);
+      enqueueTranslationJobs(jobs.map(({ comic, row, page }, index) => makeLibraryTranslationJob({
+        comic, row, page, pageNumber: Number(row[pageCols.number]) || index + 1,
+        pageCount: jobs.length, fallback: true, statusId: 'library-status'
+      })));
+      state.refreshLibraryAfterTranslationQueue = true;
+      $('stop-translate-library').disabled = false;
+      status('library-status', `${jobs.length} página(s) pendente(s) adicionada(s) à fila de tradução.`);
     } catch (error) {
       status('library-status', `Falha na tradução pendente: ${error.message}`, true);
     } finally {
       $('translate-pending-library').disabled = false;
-      $('stop-translate-library').disabled = true;
     }
   }
   $('check-image-links').addEventListener('click', checkLibraryImageLinks);
