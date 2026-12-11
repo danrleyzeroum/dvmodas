@@ -4,7 +4,8 @@
   const state = {
     comics: [], series: [], pageCounts: new Map(), seriesGroups: new Map(), current: null,
     page: 0, zoom: 1, vertical: false, captions: true, preloadImages: [],
-    activeQuickFilter: 'all', sortMode: 'recent', heroIndex: 0, heroTimer: null,
+    activeQuickFilter: 'all', activePortalTab: 'all', sortMode: 'recent', heroIndex: 0, heroTimer: null,
+    heroPreviewToken: 0,
     autoScrollFrame: 0, autoScrollTime: 0, autoScrollActive: false,
     focusMode: false, focusTimer: 0
   };
@@ -13,12 +14,17 @@
   const READ_COMICS_KEY = 'qia-read-comics';
   const FAVORITES_KEY = 'qia-series-favorites';
   const BRIGHTNESS_KEY = 'qia-reader-brightness';
+  const THEME_KEY = 'qia-public-theme';
   const PT_BR_MARKER = '{"qia_ptbr":true}';
   const $ = (id) => document.getElementById(id);
   const col = config.columns;
   let toastTimer;
   try { state.vertical = localStorage.getItem(READER_MODE_KEY) === 'vertical'; }
   catch { /* Continue with single-page mode when local storage is unavailable. */ }
+  try {
+    if (localStorage.getItem(THEME_KEY) === 'dark') document.body.classList.add('editorial-dark');
+  } catch { /* Keep the editorial light theme if storage is unavailable. */ }
+  updateThemeButton();
   try {
     const brightness = Math.max(50, Math.min(100, Number(localStorage.getItem(BRIGHTNESS_KEY)) || 100));
     $('reader-brightness').value = String(brightness);
@@ -40,10 +46,18 @@
     if (favorites.has(String(key))) favorites.delete(String(key));
     else favorites.add(String(key));
     saveFavorites(favorites);
-    renderQuickFilters();
+    renderCategories();
     renderComics();
     renderHero();
     return favorites.has(String(key));
+  }
+  function updateFavoritesCount() {
+    $('favorite-count').textContent = String(readFavorites().size);
+  }
+  function updateThemeButton() {
+    const dark = document.body.classList.contains('editorial-dark');
+    $('theme-toggle').innerHTML = `${dark ? '☀' : '☾'} <span>${dark ? 'Modo Claro Editorial' : 'Modo Escuro'}</span>`;
+    $('theme-toggle').setAttribute('aria-label', dark ? 'Ativar modo claro editorial' : 'Ativar modo escuro');
   }
 
   function readStoredProgress() {
@@ -99,7 +113,10 @@
     }
     $('continue-reading-name').textContent = comicValue(comic, 'title', ['title', 'nome']) || progress.title || 'Quadrinho';
     const pageCount = Number(state.pageCounts.get(String(comic.id)) || 0);
-    $('continue-reading-position').textContent = `Página ${Math.min(Number(progress.page || 0) + 1, Math.max(pageCount, 1))}${pageCount ? ` de ${pageCount}` : ''}`;
+    const currentPage = Math.min(Number(progress.page || 0) + 1, Math.max(pageCount, 1));
+    $('continue-reading-position').textContent = `Página ${currentPage}${pageCount ? ` de ${pageCount}` : ''}`;
+    $('continue-reading-progress').style.width = `${pageCount ? Math.round(currentPage / pageCount * 100) : 0}%`;
+    $('continue-reading-button').textContent = `Continuar Pág. ${currentPage}`;
     const cover = comicValue(comic, 'cover', ['cover_url', 'capa']) || progress.cover;
     const image = $('continue-reading-cover');
     const coverSrc = cover ? imageProxyUrl(cover) : '';
@@ -190,6 +207,7 @@
     state.pageCounts = new Map(state.comics.map((comic, index) => [String(comic.id), counts[index].count || 0]));
     renderCategories();
     renderComics();
+    renderSeriesMenu();
     renderHero();
     renderRecentEpisodes();
     renderContinueReading();
@@ -206,15 +224,23 @@
       ...categories.map((category) => ({ key: `genre:${category}`, label: category }))
     ];
     if (!filters.some((filter) => filter.key === state.activeQuickFilter)) state.activeQuickFilter = 'all';
+    updateFavoritesCount();
     $('catalog-quick-filters').innerHTML = filters.map((filter) =>
       `<button type="button" class="catalog-filter-pill${filter.key === state.activeQuickFilter ? ' active' : ''}" data-quick-filter="${escapeHtml(filter.key)}" aria-pressed="${filter.key === state.activeQuickFilter}">${escapeHtml(filter.label)}</button>`
     ).join('');
     $('catalog-quick-filters').querySelectorAll('[data-quick-filter]').forEach((button) => {
       button.addEventListener('click', () => {
         state.activeQuickFilter = button.dataset.quickFilter;
+        if (['all', 'ongoing', 'complete', 'favorites'].includes(state.activeQuickFilter)) {
+          state.activePortalTab = state.activeQuickFilter;
+        }
         renderCategories();
         renderComics();
       });
+    });
+    document.querySelectorAll('[data-portal-filter]').forEach((button) => {
+      button.classList.toggle('active', button.dataset.portalFilter === state.activePortalTab);
+      button.setAttribute('aria-pressed', button.dataset.portalFilter === state.activePortalTab ? 'true' : 'false');
     });
   }
   function seriesKeyForComic(comic) {
@@ -298,27 +324,48 @@
     });
     $('comic-count').textContent = `${visible.length} ${visible.length === 1 ? 'item' : 'itens'}`;
     $('empty-state').classList.toggle('hidden', visible.length > 0);
-    $('comic-grid').innerHTML = visible.map((item) => {
+    $('comic-grid').innerHTML = visible.map((item, index) => {
       const isSeries = item.type === 'series';
       const firstComic = isSeries ? item.comics[0] : item.comic;
       const title = isSeries ? item.title : comicValue(firstComic, 'title', ['title', 'nome']) || 'Sem título';
       const cover = (isSeries && item.series ? seriesValue(item.series, 'cover') : '') ||
         (firstComic ? comicValue(firstComic, 'cover', ['cover_url', 'capa']) : '');
       const categories = isSeries ? categoriesForGroup(item) : comicCategories(firstComic);
-      const categoryTags = categories.length ? `<span class="comic-tag">${escapeHtml(categories.slice(0, 2).join(' · '))}</span>` : '';
+      const synopsis = (isSeries && item.series ? seriesValue(item.series, 'synopsis') : '') ||
+        (firstComic ? comicValue(firstComic, 'synopsis', ['sinopse']) : '') ||
+        'Uma nova aventura espera por você nesta coleção.';
+      const latest = Math.max(0, ...(isSeries ? item.comics : [firstComic]).filter(Boolean)
+        .map((comic) => Date.parse(comic.created_at || '') || 0));
+      const isNew = latest > 0 && Date.now() - latest < 30 * 24 * 60 * 60 * 1000;
+      const issueCount = isSeries ? item.comics.length : 1;
       const pageCount = firstComic ? Number(firstComic.total_paginas ?? firstComic.page_count ?? state.pageCounts.get(String(firstComic.id)) ?? 0) : 0;
-      const itemCount = isSeries ? `${item.comics.length} episódios` : (pageCount ? `${pageCount} páginas` : 'Abrir para ler');
-      const identity = isSeries ? `data-series-key="${escapeHtml(item.key)}"` : `data-comic-id="${escapeHtml(firstComic.id)}"`;
-      const label = isSeries ? `Abrir série ${title}` : `Ler ${title}`;
-      return `<article class="comic-card" tabindex="0" role="button" ${identity} aria-label="${escapeHtml(label)}">
-        <div class="comic-cover">${cover ? `<img loading="lazy" src="${escapeHtml(imageProxyUrl(cover))}" alt="Capa de ${escapeHtml(title)}" onerror="this.remove()">` : '<div class="cover-fallback" aria-hidden="true">✦</div>'}${categoryTags}${isSeries ? `<span class="series-count-badge">${item.comics.length} episódios</span><button type="button" class="favorite-toggle card-favorite${favorites.has(item.key) ? ' is-favorite' : ''}" data-favorite-key="${escapeHtml(item.key)}" aria-label="${favorites.has(item.key) ? 'Remover da' : 'Adicionar à'} Minha Lista">${favorites.has(item.key) ? '♥' : '♡'}</button>` : ''}</div>
-        <h3 title="${escapeHtml(title)}">${escapeHtml(title)}</h3><span class="comic-meta">${itemCount}</span>
+      const identity = isSeries ? `data-series-open="${escapeHtml(item.key)}"` : `data-comic-open="${escapeHtml(firstComic?.id || '')}"`;
+      const pdfIdentity = firstComic ? `data-card-pdf="${escapeHtml(firstComic.id)}"` : '';
+      return `<article class="comic-card editorial-series-card">
+        <div class="editorial-card-heading">
+          <button type="button" class="editorial-card-title" ${identity}>${escapeHtml(title)}</button>
+          ${isSeries ? `<button type="button" class="favorite-toggle card-favorite${favorites.has(item.key) ? ' is-favorite' : ''}" data-favorite-key="${escapeHtml(item.key)}" aria-label="${favorites.has(item.key) ? 'Remover da' : 'Adicionar à'} Minha Lista">${favorites.has(item.key) ? '♥' : '♡'}</button>` : ''}
+        </div>
+        <button type="button" class="editorial-card-cover" ${identity} aria-label="Abrir ${escapeHtml(title)}">
+          ${cover ? `<img loading="lazy" src="${escapeHtml(imageProxyUrl(cover))}" alt="Capa de ${escapeHtml(title)}" onerror="this.remove()">` : '<span class="cover-fallback" aria-hidden="true">✦</span>'}
+          <span class="editorial-card-badges"><span>PT-BR</span>${isNew ? '<span class="new-badge">NOVO</span>' : ''}</span>
+        </button>
+        <p class="editorial-card-series">Série ${String(index + 1).padStart(2, '0')}: ${escapeHtml(title)}</p>
+        <p class="editorial-card-description">${escapeHtml(synopsis)}</p>
+        <p class="editorial-card-count"><strong>${issueCount}</strong> ${issueCount === 1 ? 'Episódio / História' : 'Episódios / Histórias'}${!isSeries && pageCount ? ` · ${pageCount} páginas` : ''}</p>
+        <div class="editorial-card-actions">
+          <button type="button" class="primary-button" ${identity}>LER ONLINE</button>
+          <button type="button" class="secondary-button" ${pdfIdentity}${firstComic ? '' : ' disabled'}>BAIXAR PDF</button>
+        </div>
       </article>`;
     }).join('');
-    $('comic-grid').querySelectorAll('[data-comic-id], [data-series-key]').forEach((card) => {
-      const open = () => card.dataset.seriesKey ? openSeries(card.dataset.seriesKey) : openComic(card.dataset.comicId);
-      card.addEventListener('click', open);
-      card.addEventListener('keydown', (event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); open(); } });
+    $('comic-grid').querySelectorAll('[data-series-open], [data-comic-open]').forEach((button) => {
+      button.addEventListener('click', () => button.dataset.seriesOpen
+        ? openSeries(button.dataset.seriesOpen)
+        : openComic(button.dataset.comicOpen));
+    });
+    $('comic-grid').querySelectorAll('[data-card-pdf]').forEach((button) => {
+      button.addEventListener('click', () => downloadSeriesPdf(button.dataset.cardPdf));
     });
     $('comic-grid').querySelectorAll('[data-favorite-key]').forEach((button) => {
       button.addEventListener('click', (event) => {
@@ -338,58 +385,117 @@
     });
     return groups.slice(0, 5);
   }
-  function setHeroIndex(index) {
-    const slides = [...$('hero-slides').querySelectorAll('.hero-slide')];
-    if (!slides.length) return;
-    state.heroIndex = (index + slides.length) % slides.length;
-    slides.forEach((slide, slideIndex) => {
-      slide.classList.toggle('active', slideIndex === state.heroIndex);
-      slide.setAttribute('aria-hidden', slideIndex === state.heroIndex ? 'false' : 'true');
-    });
-    $('hero-dots').querySelectorAll('button').forEach((dot, dotIndex) => {
-      dot.classList.toggle('active', dotIndex === state.heroIndex);
-      dot.setAttribute('aria-current', dotIndex === state.heroIndex ? 'true' : 'false');
+  function renderSeriesMenu() {
+    const groups = [...state.seriesGroups.values()]
+      .sort((a, b) => a.title.localeCompare(b.title, 'pt-BR', { sensitivity: 'base' }));
+    $('series-menu-list').innerHTML = groups.map((group) =>
+      `<button type="button" data-menu-series="${escapeHtml(group.key)}">${escapeHtml(group.title)}<span>${group.comics.length} ${group.comics.length === 1 ? 'episódio' : 'episódios'}</span></button>`
+    ).join('') || '<p>Nenhuma série cadastrada.</p>';
+    $('series-menu-list').querySelectorAll('[data-menu-series]').forEach((button) => {
+      button.addEventListener('click', () => {
+        $('series-menu-list').classList.add('hidden');
+        $('series-menu-button').setAttribute('aria-expanded', 'false');
+        openSeries(button.dataset.menuSeries);
+      });
     });
   }
-  function renderHero() {
+  function openFeaturedSeries(group) {
+    const progress = readStoredProgress();
+    const resumeComic = progress && group.comics.find((comic) => String(comic.id) === String(progress.comic_id));
+    const comic = resumeComic || group.comics[0];
+    if (comic) openComic(comic.id, resumeComic ? progress.page : 0);
+  }
+  async function renderHeroPreviews(comic, token) {
+    const preview = $('hero-previews');
+    if (!comic) {
+      preview.innerHTML = '';
+      return;
+    }
+    preview.innerHTML = '<span class="preview-loading">Carregando prévias…</span>';
+    const { data, error } = await client.from(config.tables.pages).select('*')
+      .eq(col.page.comicId, comic.id).order(col.page.number, { ascending: true }).limit(2);
+    if (token !== state.heroPreviewToken) return;
+    if (error) {
+      preview.innerHTML = '<span class="preview-loading">Prévia indisponível</span>';
+      return;
+    }
+    if (!$('hero-primary').querySelector('.hero-main-art img') && data?.[0]) {
+      const coverFallback = pageValue(data[0], 'image', ['image_url', 'url', 'imagem']);
+      if (coverFallback) {
+        const image = document.createElement('img');
+        image.src = imageProxyUrl(coverFallback);
+        image.alt = '';
+        image.fetchPriority = 'high';
+        image.onerror = () => image.remove();
+        $('hero-primary').querySelector('.hero-main-art').append(image);
+      }
+    }
+    preview.innerHTML = (data || []).map((page, index) => {
+      const source = pageValue(page, 'image', ['image_url', 'url', 'imagem']);
+      return source
+        ? `<button type="button" data-preview-page="${index}" aria-label="Abrir prévia da página ${index + 1}"><img loading="lazy" src="${escapeHtml(imageProxyUrl(source))}" alt="Prévia da página ${index + 1}" onerror="this.closest('button').remove()"></button>`
+        : '';
+    }).join('');
+    preview.querySelectorAll('[data-preview-page]').forEach((button) => {
+      button.addEventListener('click', () => openComic(comic.id, Number(button.dataset.previewPage)));
+    });
+  }
+  function renderHeroAt(index) {
     const groups = featuredSeries();
-    const favorites = readFavorites();
-    clearInterval(state.heroTimer);
-    $('hero-slides').innerHTML = groups.map((group, index) => {
-      const firstComic = group.comics[0];
-      const cover = (group.series && seriesValue(group.series, 'cover')) ||
-        comicValue(firstComic, 'cover', ['cover_url', 'capa']) || '';
-      const synopsis = (group.series && seriesValue(group.series, 'synopsis')) ||
-        comicValue(firstComic, 'synopsis', ['sinopse']) || 'Entre nesta coleção e continue a aventura episódio por episódio.';
-      const status = displaySeriesStatus(group.series);
-      return `<article class="hero-slide${index === 0 ? ' active' : ''}" aria-hidden="${index === 0 ? 'false' : 'true'}">
-        <div class="hero-slide-copy">
-          <p class="eyebrow"><span class="live-dot"></span> EM DESTAQUE · ${escapeHtml(status)}</p>
-          <h1>${escapeHtml(group.title)}</h1>
-          <p class="hero-slide-summary">${escapeHtml(synopsis)}</p>
-          <div class="hero-slide-actions"><button type="button" class="primary-button" data-hero-read="${escapeHtml(firstComic.id)}">Ler agora <span aria-hidden="true">→</span></button><button type="button" class="favorite-toggle hero-favorite${favorites.has(group.key) ? ' is-favorite' : ''}" data-hero-favorite="${escapeHtml(group.key)}" aria-label="${favorites.has(group.key) ? 'Remover da' : 'Adicionar à'} Minha Lista">${favorites.has(group.key) ? '♥' : '♡'} Minha Lista</button></div>
-        </div>
-        <div class="hero-slide-art">${cover ? `<img loading="${index ? 'lazy' : 'eager'}" src="${escapeHtml(imageProxyUrl(cover))}" alt="Capa de ${escapeHtml(group.title)}" onerror="this.remove()">` : '<div class="hero-cover-fallback" aria-hidden="true">✦</div>'}<span>${group.comics.length} episódios</span></div>
-      </article>`;
-    }).join('') || '<div class="hero-empty"><p class="eyebrow">QUADRINHOS IA</p><h1>Um universo de histórias ilustradas.</h1><p>Novas séries em destaque aparecerão aqui.</p></div>';
-    $('hero-dots').innerHTML = groups.map((group, index) =>
-      `<button type="button" aria-label="Mostrar ${escapeHtml(group.title)}" aria-current="${index === 0 ? 'true' : 'false'}" class="${index === 0 ? 'active' : ''}" data-hero-index="${index}"></button>`
-    ).join('');
+    if (!groups.length) {
+      $('hero-primary').innerHTML = '<div class="hero-empty"><p class="eyebrow">QUADRINHOS IA</p><h1>Um universo de histórias ilustradas.</h1><p>Novas séries em destaque aparecerão aqui.</p></div>';
+      $('hero-slides').innerHTML = '';
+      $('hero-previous').disabled = true;
+      $('hero-next').disabled = true;
+      return;
+    }
+    state.heroIndex = (index + groups.length) % groups.length;
+    const group = groups[state.heroIndex];
+    const firstComic = group.comics[0];
+    const cover = (group.series && seriesValue(group.series, 'cover')) ||
+      comicValue(firstComic, 'cover', ['cover_url', 'capa']) || '';
+    const synopsis = (group.series && seriesValue(group.series, 'synopsis')) ||
+      comicValue(firstComic, 'synopsis', ['sinopse']) || 'Entre nesta coleção e continue a aventura episódio por episódio.';
+    const status = displaySeriesStatus(group.series);
+    $('hero-primary').innerHTML = `<div class="hero-main-art">${cover ? `<img src="${escapeHtml(imageProxyUrl(cover))}" alt="" fetchpriority="high" onerror="this.remove()">` : ''}</div>
+      <div class="hero-main-shade"></div>
+      <div class="hero-main-copy">
+        <p class="eyebrow"><span class="live-dot"></span> DESTAQUE · ${escapeHtml(status)}</p>
+        <h1>${escapeHtml(group.title)}</h1>
+        <p class="hero-main-summary">${escapeHtml(synopsis)}</p>
+        <div class="hero-preview-row"><span>PRÉVIAS DO EPISÓDIO 1</span><div id="hero-previews" class="hero-previews"><span class="preview-loading">Carregando prévias…</span></div></div>
+        <button type="button" class="hero-read-button" data-hero-read>▶ LER AGORA</button>
+      </div>
+      <span class="hero-episode-count">${group.comics.length} ${group.comics.length === 1 ? 'episódio' : 'episódios'}</span>`;
+    $('hero-primary').querySelector('[data-hero-read]').addEventListener('click', () => openFeaturedSeries(group));
+    const token = ++state.heroPreviewToken;
+    renderHeroPreviews(firstComic, token);
+
+    const railGroups = Array.from({ length: Math.min(3, groups.length - 1) }, (_, offset) =>
+      groups[(state.heroIndex + offset + 1) % groups.length]);
+    $('hero-slides').innerHTML = railGroups.map((railGroup) => {
+      const railIndex = groups.indexOf(railGroup);
+      const railComic = railGroup.comics[0];
+      const railCover = (railGroup.series && seriesValue(railGroup.series, 'cover')) ||
+        comicValue(railComic, 'cover', ['cover_url', 'capa']) || '';
+      return `<button type="button" class="hero-rail-card" data-hero-index="${railIndex}">
+        ${railCover ? `<img loading="lazy" src="${escapeHtml(imageProxyUrl(railCover))}" alt="" onerror="this.remove()">` : '<span class="hero-rail-fallback">✦</span>'}
+        <span class="hero-rail-card-copy"><small>${escapeHtml(displaySeriesStatus(railGroup.series))}</small><strong>${escapeHtml(railGroup.title)}</strong><span>${railGroup.comics.length} ${railGroup.comics.length === 1 ? 'episódio' : 'episódios'}</span></span>
+      </button>`;
+    }).join('');
+    $('hero-slides').querySelectorAll('[data-hero-index]').forEach((button) => {
+      button.addEventListener('click', () => renderHeroAt(Number(button.dataset.heroIndex)));
+    });
     $('hero-previous').disabled = groups.length < 2;
     $('hero-next').disabled = groups.length < 2;
-    $('hero-previous').onclick = () => setHeroIndex(state.heroIndex - 1);
-    $('hero-next').onclick = () => setHeroIndex(state.heroIndex + 1);
-    $('hero-dots').querySelectorAll('[data-hero-index]').forEach((dot) => {
-      dot.addEventListener('click', () => setHeroIndex(Number(dot.dataset.heroIndex)));
-    });
-    $('hero-slides').querySelectorAll('[data-hero-read]').forEach((button) => {
-      button.addEventListener('click', () => openComic(button.dataset.heroRead));
-    });
-    $('hero-slides').querySelectorAll('[data-hero-favorite]').forEach((button) => {
-      button.addEventListener('click', () => toggleFavorite(button.dataset.heroFavorite));
-    });
+    $('hero-previous').onclick = () => renderHeroAt(state.heroIndex - 1);
+    $('hero-next').onclick = () => renderHeroAt(state.heroIndex + 1);
+  }
+  function renderHero() {
+    clearInterval(state.heroTimer);
     state.heroIndex = 0;
-    if (groups.length > 1) state.heroTimer = setInterval(() => setHeroIndex(state.heroIndex + 1), 5500);
+    renderHeroAt(0);
+    if (featuredSeries().length > 1) state.heroTimer = setInterval(() => renderHeroAt(state.heroIndex + 1), 6500);
   }
   function renderRecentEpisodes() {
     const episodes = [...state.comics].sort((a, b) =>
@@ -419,6 +525,13 @@
     const group = state.seriesGroups.get(key);
     if (!group) return;
     $('series-dialog-title').textContent = group.title;
+    const seriesCover = (group.series && seriesValue(group.series, 'cover')) ||
+      (group.comics[0] ? comicValue(group.comics[0], 'cover', ['cover_url', 'capa']) : '');
+    $('series-dialog-cover').src = seriesCover ? imageProxyUrl(seriesCover) : '';
+    $('series-dialog-cover').classList.toggle('hidden', !seriesCover);
+    $('series-dialog-synopsis').textContent = (group.series && seriesValue(group.series, 'synopsis')) ||
+      (group.comics[0] ? comicValue(group.comics[0], 'synopsis', ['sinopse']) : '') || 'Explore os episódios desta coleção.';
+    $('series-dialog-count').textContent = `${group.comics.length} ${group.comics.length === 1 ? 'episódio' : 'episódios'} · ${displaySeriesStatus(group.series)}`;
     const favoriteButton = $('series-favorite-toggle');
     const isFavorite = readFavorites().has(group.key);
     favoriteButton.textContent = isFavorite ? '♥' : '♡';
@@ -440,8 +553,10 @@
       return `<article class="series-issue${readClass}">
         ${cover ? `<img loading="lazy" src="${escapeHtml(imageProxyUrl(cover))}" alt="">` : '<div class="series-issue-cover">✦</div>'}
         <div class="series-issue-info"><strong>${escapeHtml(title)}${readClass ? ' <span class="read-badge">Lido</span>' : ''}</strong>${order ? `<span class="series-issue-order">Episódio ${escapeHtml(order)}</span>` : ''}${categories ? `<span>${escapeHtml(categories)}</span>` : ''}</div>
-        <button type="button" class="secondary-button" data-series-read="${escapeHtml(comic.id)}">Ler</button>
-        <button type="button" class="secondary-button" data-series-pdf="${escapeHtml(comic.id)}">PDF</button>
+        <div class="series-issue-actions">
+          <button type="button" class="primary-button" data-series-read="${escapeHtml(comic.id)}">Ler Online</button>
+          <button type="button" class="secondary-button" data-series-pdf="${escapeHtml(comic.id)}">Baixar PDF</button>
+        </div>
       </article>`;
     }).join('') || '<p class="message">Esta série ainda não tem episódios cadastrados.</p>';
     $('series-dialog-chapters').querySelectorAll('[data-series-read]').forEach((button) => {
@@ -846,8 +961,38 @@
     pdf.save(`${safeTitle}.pdf`);
   }
 
+  function applyPortalFilter(filter) {
+    state.activePortalTab = filter;
+    state.activeQuickFilter = filter === 'recent' ? 'all' : filter;
+    if (filter === 'recent') $('catalog-sort').value = 'recent';
+    renderCategories();
+    renderComics();
+    $('catalog').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
   $('search').addEventListener('input', renderComics);
   $('catalog-sort').addEventListener('change', renderComics);
+  document.querySelectorAll('[data-portal-filter]').forEach((button) => {
+    button.addEventListener('click', () => applyPortalFilter(button.dataset.portalFilter));
+  });
+  document.querySelectorAll('[data-header-filter]').forEach((link) => {
+    link.addEventListener('click', () => applyPortalFilter(link.dataset.headerFilter));
+  });
+  $('theme-toggle').addEventListener('click', () => {
+    document.body.classList.toggle('editorial-dark');
+    updateThemeButton();
+    try { localStorage.setItem(THEME_KEY, document.body.classList.contains('editorial-dark') ? 'dark' : 'light'); }
+    catch { showToast('Não foi possível salvar o tema neste navegador.'); }
+  });
+  $('series-menu-button').addEventListener('click', () => {
+    const expanded = $('series-menu-button').getAttribute('aria-expanded') === 'true';
+    $('series-menu-button').setAttribute('aria-expanded', String(!expanded));
+    $('series-menu-list').classList.toggle('hidden', expanded);
+  });
+  document.addEventListener('click', (event) => {
+    if (event.target.closest('.series-menu-wrap')) return;
+    $('series-menu-list').classList.add('hidden');
+    $('series-menu-button').setAttribute('aria-expanded', 'false');
+  });
   $('close-reader').addEventListener('click', closeReader);
   $('reader').addEventListener('click', (event) => { if (event.target === $('reader')) closeReader(); });
   $('close-series-dialog').addEventListener('click', closeSeriesDialog);
