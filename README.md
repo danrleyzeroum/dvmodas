@@ -76,7 +76,7 @@ O texto e as traduções detectadas são editáveis. O OCR gratuito usa Tesserac
 - `GET /api/scrape-page?url=https%3A%2F%2F...` retorna `{ "title": "...", "image": "...", "images": [...] }` para a imagem principal de uma página individual.
 - `GET /api/image-proxy?url=https%3A%2F%2F...&referer=https%3A%2F%2F...` devolve a imagem com `Access-Control-Allow-Origin: *`, `User-Agent` de navegador e `Referer` para contornar hotlink e permitir Canvas/PDF.
 - `GET /api/gemini-status` informa apenas `{ "hasDefaultKey": true|false }`, sem revelar a variável configurada.
-- `POST /api/translate-page` recebe a imagem (`imageData` Base64 ou `imageUrl`), uma `apiKey` personalizada opcional e um `glossary` opcional; envia a chave ao Google apenas pelo header `X-goog-api-key`, usa `GEMINI_API_KEY` do Pages como padrão e tenta `gemini-flash-latest`, `gemini-2.5-flash` e `gemini-2.5-flash-lite` em caso de sobrecarga. Erros do Google mantêm o status HTTP e a mensagem original no JSON.
+- `POST /api/translate-page` recebe a imagem (`imageData` Base64 ou `imageUrl`), uma `apiKey` personalizada opcional e um `glossary` opcional; envia a chave ao Google apenas pelo header `X-goog-api-key`, usa `GEMINI_API_KEY` do Pages como padrão e tenta `gemini-flash-latest`, com fallback para `gemini-3.5-flash-lite` em respostas 404, 429 ou 503. Erros do Google mantêm o status HTTP e a mensagem original no JSON.
 
 As funções aceitam apenas HTTP/HTTPS e portas padrão, rejeitam IPs literais privados/reservados e nomes locais, validam cada redirecionamento e limitam o tamanho das respostas. Isso reduz risco de SSRF, mas não substitui controles de acesso. Como essas rotas são públicas no Pages, use-as para importar apenas conteúdo próprio ou para o qual você tenha autorização.
 

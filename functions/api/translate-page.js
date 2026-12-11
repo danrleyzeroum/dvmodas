@@ -2,7 +2,7 @@ import { jsonResponse, optionsResponse, ProxyError, proxyImage } from '../_lib/p
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_REQUEST_BYTES = 15 * 1024 * 1024;
-const GEMINI_MODELS = ['gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'];
+const GEMINI_MODELS = ['gemini-flash-latest', 'gemini-3.5-flash-lite'];
 
 function bytesToBase64(bytes) {
   let binary = '';
@@ -127,7 +127,7 @@ export async function onRequestPost({ request, env }) {
         body: geminiRequestBody,
         signal: AbortSignal.timeout(35000)
       });
-      if (geminiResponse.ok || ![429, 503].includes(geminiResponse.status) || modelIndex === GEMINI_MODELS.length - 1) break;
+      if (geminiResponse.ok || ![404, 429, 503].includes(geminiResponse.status) || modelIndex === GEMINI_MODELS.length - 1) break;
       await geminiResponse.body?.cancel();
     }
     geminiRequestBody = '';
