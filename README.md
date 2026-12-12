@@ -49,7 +49,14 @@ CHECK (status IN ('Em andamento', 'Completo'));
 
 Se as colunas existentes tiverem outros nomes, ajuste somente o objeto `columns` de `config.js`. A tabela de quadrinhos precisa fornecer `id`; a tabela de páginas precisa conter a chave estrangeira configurada em `page.comicId`. A aplicação lê os registros com `select('*')` para não depender de colunas opcionais adicionais. `created_at` é opcional.
 
-Crie/convide a conta administrativa no Supabase Auth e entre em `/admin.html` no domínio publicado. O painel usa `signInWithPassword`. A chave `anon` não é segredo: configure políticas RLS nas três tabelas para exigir autenticação/autorização nas operações de escrita. O painel de login, sozinho, não substitui RLS. Para a vitrine pública, permita leitura pública das séries, quadrinhos e páginas que deseja publicar. As permissões e políticas não são alteradas por este projeto.
+Crie/convide a conta administrativa no Supabase Auth e entre em `/admin.html` no domínio publicado. O painel usa `signInWithPassword`. A chave `anon` não é segredo: configure políticas RLS nas três tabelas para exigir autenticação/autorização nas operações de escrita. O painel de login, sozinho, não substitui RLS. Mantenha a leitura pública das séries e dos quadrinhos. A leitura integral das páginas passa pela função qia_portal.
+
+### Contas e VIP
+
+1. Confirme a conta danrleyzeroum@gmail.com no Supabase Auth. A senha dessa conta também valida o acesso vitalício pelo portal. O cadastro dos leitores dispensa e-mail.
+2. Execute [accounts.sql](./accounts.sql) no SQL Editor do projeto antes de publicar os arquivos. O script pressupõe as tabelas de catálogo acima e pgcrypto em extensions. Se logins_quadrinhos já existir, confira se usuario, usuario_normalizado e senha_hash são colunas de texto graváveis e se não há nomes normalizados duplicados. A migração restringe a leitura direta de qia_paginas ao proprietário e revoga o acesso direto às contas e sessões.
+3. Sirva o portal por HTTPS ou localhost. O navegador guarda um token de 30 dias. O banco aplica bcrypt ao SHA-256 recebido e converte hashes SHA-256 antigos após autenticação. Configure limites de requisições no acesso à RPC para reduzir abusos.
+4. Para exigir VIP, troque `free_access constant boolean := true` por `false` em accounts.sql e reaplique o script. A regra entra em vigor na próxima consulta de páginas. As duas primeiras imagens de cada episódio continuam públicas como prévia. URLs externas já conhecidas não ficam privadas.
 
 As imagens importadas por link são salvas como URLs originais e servidas ao navegador pelo proxy de imagem. O painel não oferece envio de arquivos locais nem faz upload de imagens. A exclusão remove as páginas relacionadas e então o registro do quadrinho.
 

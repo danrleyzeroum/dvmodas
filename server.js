@@ -70,7 +70,12 @@ function requestRemote(url, maxBytes, redirectsLeft = 4) {
     validateRemoteUrl(url).then(({ url: validUrl, addresses }) => {
       const transport = validUrl.protocol === 'https:' ? require('https') : require('http');
       const request = transport.get(validUrl, {
-        headers: { 'User-Agent': 'QuadrinhosIA/1.0', Accept: 'text/html,image/avif,image/webp,image/apng,image/*,*/*;q=0.8' },
+        headers: maxBytes === MAX_HTML_BYTES ? {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36',
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
+          'Accept-Language': 'pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7',
+          Referer: validUrl.origin + '/'
+        } : { 'User-Agent': 'QuadrinhosIA/1.0', Accept: 'text/html,image/avif,image/webp,image/apng,image/*,*/*;q=0.8' },
         timeout: REQUEST_TIMEOUT_MS,
         lookup: (_hostname, options, callback) => {
           const address = addresses[0];
@@ -88,6 +93,10 @@ function requestRemote(url, maxBytes, redirectsLeft = 4) {
         }
         if (status < 200 || status >= 300) {
           response.resume();
+          if (status === 403 && maxBytes === MAX_HTML_BYTES) {
+            reject(Object.assign(new Error('A origem bloqueou a varredura (HTTP 403). Use o campo “Adicionar URLs de imagens (uma por linha)”.'), { status }));
+            return;
+          }
           reject(new Error(`O servidor de origem respondeu HTTP ${status}.`));
           return;
         }
@@ -155,7 +164,13 @@ async function handleApi(req, res, url) {
     const target = url.searchParams.get('url');
     if (!target) return sendJson(res, 400, { error: 'Informe o parâmetro url.' });
     try {
-      const result = await requestRemote(target, MAX_HTML_BYTES);
+      const result = await requestRemote(target, MAX_HTML_BYTES).catch(async error => {
+        if (error.status !== 403) throw error;
+        const alternate = new URL(target);
+        if (net.isIP(alternate.hostname) || alternate.hostname.includes(':')) throw error;
+        alternate.hostname = alternate.hostname.startsWith('www.') ? alternate.hostname.slice(4) : 'www.' + alternate.hostname;
+        return requestRemote(alternate.href, MAX_HTML_BYTES).catch(() => { throw error; });
+      });
       const contentType = String(result.headers['content-type'] || '');
       if (contentType && !contentType.toLowerCase().includes('text/html') && !contentType.toLowerCase().includes('application/xhtml+xml')) {
         return sendJson(res, 415, { error: 'O endereço não retornou uma página HTML.' });
@@ -163,7 +178,7 @@ async function handleApi(req, res, url) {
       const parsed = parsePage(result.buffer.toString('utf8'), result.url.href);
       return sendJson(res, 200, parsed);
     } catch (error) {
-      return sendJson(res, 400, { error: error.message });
+      return sendJson(res, error.status || 400, { error: error.message });
     }
   }
   if (url.pathname === '/api/image-proxy') {
@@ -194,6 +209,7 @@ function serveStatic(req, res, url) {
   let pathname;
   try { pathname = decodeURIComponent(url.pathname); }
   catch { res.writeHead(400); res.end('Bad request'); return; }
+  if (pathname === '/admin') pathname = '/admin.html';
   if (pathname === '/') pathname = '/index.html';
   const filename = path.resolve(ROOT, `.${pathname}`);
   if (!filename.startsWith(ROOT + path.sep) && filename !== path.join(ROOT, 'index.html')) {

@@ -1230,3 +1230,43 @@ body.admin-body.editorial-theme .preview-modal:not(.hidden) { background: #211b1
   body.admin-body.editorial-theme .admin-library-actions button { flex: 1; }
   body.admin-body.editorial-theme .translation-dock { right: 12px; bottom: 12px; max-width: calc(100vw - 24px); }
 }
+
+/* Contas e ferramentas de importação */
+.account-actions:not([hidden]), .url-options { display:flex; align-items:center; flex-wrap:wrap; gap:10px; font-size:13px; font-weight:700 }
+#join, #owner-link, #enter, #leave { padding:9px 12px; border-radius:8px; white-space:nowrap }
+#join, #account-submit { background:#e95900; color:white }
+#owner-link { background:#ffe095; color:#573800; font-size:11px }
+#member-name { max-width:125px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+#account-dialog { margin:auto; width:min(410px,92vw); padding:28px; border-radius:18px; background:var(--panel); color:var(--text); border-top:5px solid var(--accent); box-shadow:0 20px 80px #0004 }
+#account-dialog::backdrop { background:#17120dcc; backdrop-filter:blur(4px) }
+#account-close { position:absolute; top:12px; right:14px; padding:7px }
+.account-tabs { display:flex; margin:20px 0; border-bottom:1px solid var(--line) }
+.account-tabs button { flex:auto; padding:10px 2px; font-weight:700; font-size:14px }
+.account-tabs [aria-pressed=true] { color:var(--accent); box-shadow:0 2px var(--accent) }
+#account-form label { display:block; margin-top:14px; font-weight:700; font-size:14px }
+#account-form input { display:block; width:100%; margin:6px 0; padding:11px 44px 11px 12px; background:var(--bg); border:1px solid var(--line); border-radius:8px; font:400 16px 'DM Sans',sans-serif; outline-color:var(--accent) }
+.account-secret { position:relative }
+#show-password { position:absolute; top:50%; transform:translateY(-50%); right:12px }
+#show-password[aria-pressed=true] { color:var(--accent) }
+#account-submit { margin-top:16px; width:100% }
+#account-dialog [role=alert] { color:var(--danger); font-size:14px }
+.url-options { margin-top:12px; font-weight:500 }
+.url-options details { width:100% }
+.url-options summary { cursor:pointer }
+.vip-heading { font-size:22px; margin-top:32px; font-weight:bold }
+.vip-list { overflow:auto; margin-top:14px }
+.vip-list table { width:100%; text-align:left; font-size:13px }
+.vip-list :is(td,th) { border-bottom:1px solid var(--line); padding:10px; min-width:110px }
+.vip-list button, .url-options button { padding:6px 9px; border:1px solid var(--line); border-radius:6px; margin:2px; white-space:nowrap }
+.vip-list button:last-child { color:var(--danger) }
+.vip-list button:disabled { opacity:.45 }
+@media(max-width:1350px) {
+  #top.site-header.portal-header { grid-template-columns:auto 1fr }
+  #top .portal-header-tools { grid-column:1/-1; grid-row:auto; justify-content:space-between; flex-wrap:wrap }
+}
+@media(max-width:760px) {
+  #top .portal-header-tools { grid-row:3 }
+  #top .search-box { flex:1; min-width:115px }
+  .account-actions:not([hidden]) { gap:4px }
+  #enter, #join, #leave { padding:8px }
+}

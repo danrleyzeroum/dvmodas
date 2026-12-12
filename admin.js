@@ -417,6 +417,11 @@
     toastTimer = setTimeout(() => node.classList.remove('show'), 3200);
   }
   function setLoggedIn(session) {
+    if (session && session.user.email?.toLowerCase() !== 'danrleyzeroum@gmail.com') {
+      status('login-status', 'Acesso exclusivo do administrador.', true);
+      session = null;
+    }
+    if (!session) $('vip-rows').replaceChildren();
     $('login-panel').classList.toggle('hidden', Boolean(session));
     $('dashboard').classList.toggle('hidden', !session);
     $('admin-tabs').classList.toggle('hidden', !session);
@@ -429,6 +434,10 @@
   }
   $('login-form').addEventListener('submit', async (event) => {
     event.preventDefault();
+    if ($('login-email').value.trim().toLowerCase() !== 'danrleyzeroum@gmail.com') {
+      status('login-status', 'Acesso exclusivo do administrador.', true);
+      return;
+    }
     status('login-status', 'Validando acesso…');
     const { error } = await client.auth.signInWithPassword({ email: $('login-email').value.trim(), password: $('login-password').value });
     if (error) { status('login-status', error.message, true); return; }
@@ -492,6 +501,9 @@
     if (event.target === $('comic-edit-modal')) closeComicEdit();
   });
   $('admin-sign-out').addEventListener('click', async () => {
+    const token = localStorage.getItem('qia-portal-token');
+    if (token) await client.rpc('qia_portal', { op: 'logout', token });
+    localStorage.removeItem('qia-portal-token');
     const { error } = await client.auth.signOut();
     if (error) { toast(`Não foi possível sair: ${error.message}`); return; }
     setLoggedIn(null);
@@ -508,6 +520,7 @@
   });
 
   function activateAdminTab(name) {
+    if (name === 'tools') manageUsers();
     document.querySelectorAll('.tab').forEach((tab) => {
       const active = tab.dataset.tab === name;
       tab.classList.toggle('active', active);
@@ -1234,15 +1247,62 @@
       status('scan-status', `Não foi possível varrer a página: ${error.message}`, true);
     } finally { $('scan-page').disabled = false; }
   });
+  async function manageUsers(op = 'list', usuario) {
+    const rows = $('vip-rows');
+    if (op === 'delete' && !confirm('Excluir definitivamente @' + usuario + ' e seu histórico?')) return;
+    rows.inert = true;
+    status('vip-status', 'Atualizando…');
+    try {
+      const { data, error } = await client.rpc('qia_portal', { op, args: { usuario } });
+      if (error) throw error;
+      const date = value => value ? new Date(value).toLocaleString('pt-BR') : '—';
+      rows.replaceChildren();
+      for (const user of data) {
+        const admin = user.role === 'admin' || user.usuario_normalizado === 'danrleyzeroum@gmail.com';
+        const vip = Date.parse(user.vip_ate) > Date.now();
+        const row = rows.insertRow();
+        for (const value of [user.usuario, admin ? 'Admin' : 'Usuário',
+          admin ? 'VIP Vitalício' : vip ? 'VIP até ' + date(user.vip_ate) : 'Gratuito',
+          date(user.created_at), date(user.ultimo_acesso)]) row.insertCell().textContent = value;
+        const actions = row.insertCell();
+        if (admin) actions.textContent = 'Protegido';
+        else {
+          for (const [action, label] of [['renew', vip ? 'Renovar +30 dias' : 'Tornar VIP (+30 dias)'],
+            ['remove', 'Remover VIP'], ['delete', 'Excluir usuário']]) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.textContent = label;
+            button.disabled = action === 'remove' && !vip;
+            button.onclick = () => manageUsers(action, user.usuario_normalizado);
+            actions.append(button);
+          }
+        }
+      }
+      status('vip-status', data.length + ' conta(s)');
+    } catch (error) { status('vip-status', error.message, true); }
+    finally { rows.inert = false; }
+  }
+
+  function compareFiles(a, b) {
+    const filename = value => value.split(/[?#]/)[0].split('/').pop();
+    return filename(a).localeCompare(filename(b), 'pt-BR', { numeric: true, sensitivity: 'base' });
+  }
+  $('sort-pages').onclick = () => {
+    state.pages.sort((a,b) => compareFiles(a.src, b.src));
+    renderPages();
+    saveActiveChapterDraft(true);
+  };
+  $('copy-extractor').onclick = async () => {
+    const command = String.raw`copy([...new Set([...document.querySelectorAll('img')].filter(i => (i.naturalWidth >= 400 || i.width >= 400)).sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top).map(i => i.currentSrc || i.src).filter(u => u && /^https?:/.test(u)))].join('\n'))`;
+    try {
+      await navigator.clipboard.writeText(command);
+      toast('Comando copiado. Execute no console da página de origem.');
+    } catch { prompt('Copie o comando:', command); }
+  };
+
   $('add-urls').addEventListener('click', () => {
-    const urls = $('manual-image-urls').value.split(/\r?\n/).map((value) => value.trim()).filter(Boolean)
-      .sort((a, b) => {
-        const fileName = (value) => {
-          try { return new URL(value, window.location.href).pathname.split('/').pop() || value; }
-          catch { return value.split(/[?#]/)[0].split('/').pop() || value; }
-        };
-        return fileName(a).localeCompare(fileName(b), undefined, { numeric: true, sensitivity: 'base' });
-      });
+    const urls = $('manual-image-urls').value.split(/\r?\n/).map((value) => value.trim()).filter(Boolean);
+    if ($('auto-sort').checked) urls.sort(compareFiles);
     const referer = $('source-url').value.trim() || state.sourceUrl;
     for (const src of urls) {
       try {

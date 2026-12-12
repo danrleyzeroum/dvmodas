@@ -102,7 +102,15 @@
           </section>
           <div class="manual-url-row">
             <label class="manual-urls">Adicionar URLs de imagens (uma por linha)<textarea id="manual-image-urls" rows="3" placeholder="https://.../pagina-1.jpg"></textarea></label>
-            <button id="add-urls" class="primary-button">Adicionar URLs</button>
+            <button id="add-urls" type="button" class="primary-button">Adicionar URLs</button>
+          </div>
+          <div class="url-options">
+            <label><input type="checkbox" autocomplete="off" id="auto-sort"> Ordenar automaticamente pelo nome do arquivo</label>
+            <button type="button" id="sort-pages">Ordenar A-Z / 1-9</button>
+            <details><summary>Copiar comando para extrair imagens na ordem (Console F12)</summary>
+              <p>Na página de origem, aguarde as imagens carregarem, execute o comando no console e cole as URLs acima.</p>
+              <button type="button" id="copy-extractor">Copiar comando</button>
+            </details>
           </div>
         </section>
 
@@ -143,6 +151,10 @@
           <article><span class="tool-icon">⌕</span><h3>Saúde das imagens</h3><p>Verifique capas e páginas publicadas para identificar links quebrados.</p><button type="button" class="secondary-button" data-run-admin-tool="check-image-links">Verificar links</button></article>
           <article><span class="tool-icon">⇩</span><h3>Backup completo</h3><p>Exporte séries, episódios, páginas, balões e glossários em JSON.</p><button type="button" class="primary-button" data-run-admin-tool="export-catalog-backup">Exportar backup .json</button></article>
         </div>
+        <h3 class="vip-heading">Usuários &amp; VIP</h3>
+        <p id="vip-status" aria-live="polite"></p>
+        <div class="vip-list"><table><thead><tr><th>Usuário</th><th>Cargo</th><th>Plano</th><th>Cadastro</th><th>Último acesso</th><th>Ações</th></tr></thead>
+          <tbody id="vip-rows"></tbody></table></div>
       </section>
     </section>
   </main>

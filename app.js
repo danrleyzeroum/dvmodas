@@ -31,14 +31,166 @@
     $('reader-brightness-value').textContent = `${brightness}%`;
   } catch { /* Use the default reader brightness. */ }
 
+  const OWNER = 'danrleyzeroum@gmail.com';
+  const SESSION = 'qia-portal-token';
+  let currentUser = null;
+  let pendingAction = null;
+  let registering = false;
+  let lastPosition;
+  let syncQueue = Promise.resolve();
+  const dialog = $('account-dialog');
+  const isAdmin = user => user?.role === 'admin' || user?.usuario_normalizado === OWNER;
+  function hasFullAccess(currentUser) {
+    return !!currentUser && (isAdmin(currentUser) || currentUser.free_access ||
+      Date.parse(currentUser.vip_ate) > Date.now());
+  }
+  function accountKey(key) {
+    return currentUser ? key + ':' + currentUser.usuario_normalizado : key;
+  }
+  function portal(op, args = {}, token = currentUser?.token || null) {
+    return client.rpc('qia_portal', { op, args, token });
+  }
+  function syncAccount(args) {
+    if (!currentUser) return;
+    const token = currentUser.token;
+    syncQueue = syncQueue.then(async () => {
+      const { error } = await portal('sync', args, token);
+      if (error) throw error;
+    }).catch(() => showToast('Não foi possível sincronizar a conta. Dados salvos neste dispositivo.'));
+  }
+  function setAccount(user) {
+    if (!user && state.current) closeReader();
+    lastPosition = null;
+    currentUser = user;
+    if (user) {
+      localStorage.setItem(SESSION, user.token);
+      localStorage.setItem(accountKey(FAVORITES_KEY), JSON.stringify(user.favoritos || []));
+      localStorage.setItem(accountKey(READING_PROGRESS_KEY), JSON.stringify(user.progresso || null));
+    } else localStorage.removeItem(SESSION);
+    $('guest-actions').hidden = !!user;
+    $('member-actions').hidden = !user;
+    $('member-name').textContent = user ? '@' + user.usuario : '';
+    $('owner-link').hidden = !isAdmin(user);
+    if (state.comics.length) {
+      renderCategories();
+      renderComics();
+      renderHero();
+      renderContinueReading();
+    }
+  }
+  function selectAccountTab(create) {
+    registering = create;
+    $('account-repeat').hidden = !create;
+    $('repeat-password').disabled = !create;
+    $('account-password').autocomplete = create ? 'new-password' : 'current-password';
+    $('account-submit').textContent = create ? 'Criar conta grátis' : 'Entrar';
+    $('tab-register').setAttribute('aria-pressed', String(create));
+    $('tab-login').setAttribute('aria-pressed', String(!create));
+    $('account-error').textContent = '';
+    checkPasswords();
+  }
+  function checkPasswords() {
+    const repeat = $('repeat-password');
+    const mismatch = registering && repeat.value && repeat.value !== $('account-password').value;
+    repeat.setCustomValidity(mismatch ? 'As senhas não conferem.' : '');
+    $('password-warning').textContent = repeat.validationMessage && mismatch ? repeat.validationMessage : '';
+  }
+  function showAccount(create, action = null) {
+    pendingAction = action;
+    $('account-invite').hidden = !action;
+    selectAccountTab(create);
+    dialog.showModal();
+    $('account-user').focus();
+  }
+  function requireAccess(action) {
+    if (hasFullAccess(currentUser)) return true;
+    if (currentUser) showToast('Este conteúdo exige um plano VIP ativo.');
+    else showAccount(false, action);
+    return false;
+  }
+  $('join').onclick = () => showAccount(true);
+  $('enter').onclick = () => showAccount(false);
+  $('tab-register').onclick = () => selectAccountTab(true);
+  $('tab-login').onclick = () => selectAccountTab(false);
+  $('account-close').onclick = () => dialog.close();
+  dialog.onclose = () => {
+    pendingAction = null;
+    $('account-form').reset();
+    $('account-password').type = 'password';
+    $('show-password').setAttribute('aria-pressed', 'false');
+  };
+  $('show-password').onclick = () => {
+    const field = $('account-password');
+    field.type = field.type === 'password' ? 'text' : 'password';
+    $('show-password').setAttribute('aria-pressed', String(field.type === 'text'));
+  };
+  $('account-password').oninput = $('repeat-password').oninput = checkPasswords;
+  $('account-form').onsubmit = async event => {
+    event.preventDefault();
+    const usuario = $('account-user').value.trim();
+    const password = $('account-password').value;
+    const create = registering;
+    $('account-error').textContent = '';
+    $('account-submit').disabled = true;
+    const action = pendingAction;
+    try {
+      if (usuario.length < 3 || /\s/.test(usuario)) throw Error('Use pelo menos 3 caracteres, sem espaços.');
+      if (create && password !== $('repeat-password').value) throw Error('As senhas não conferem.');
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(password));
+      const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2,'0')).join('');
+      if (usuario.toLowerCase() === OWNER) {
+        const { error } = await client.auth.signInWithPassword({ email: OWNER, password });
+        if (error) throw Error('Use a senha da conta administrativa existente.');
+      }
+      const { data, error } = await portal(create ? 'register' : 'login', { usuario, hash });
+      if (error) throw error;
+      setAccount(data);
+      if (dialog.open && pendingAction === action) {
+        dialog.close();
+        action?.();
+      }
+    } catch (error) { $('account-error').textContent = error.message; }
+    finally { $('account-submit').disabled = false; }
+  };
+  $('leave').onclick = async () => {
+    const user = currentUser;
+    setAccount(null);
+    await syncQueue;
+    await portal('logout', {}, user.token);
+    if (isAdmin(user)) await client.auth.signOut();
+  };
+  window.addEventListener('storage', event => {
+    if (event.key === SESSION && event.newValue !== (currentUser?.token || null)) location.reload();
+  });
+  async function restoreAccount() {
+    const token = localStorage.getItem(SESSION);
+    if (!token) return;
+    const { data, error } = await portal('session', {}, token);
+    if (localStorage.getItem(SESSION) !== token) return;
+    if (data) setAccount(data);
+    else if (error?.code === 'PT401') setAccount(null);
+    else showToast('Falha ao restaurar a sessão.');
+  }
+  async function fetchPages(id, retry) {
+    const user = currentUser;
+    const result = await portal('pages', { comic: String(id) });
+    if (user !== currentUser) return {};
+    if (result.error?.code === 'PT401') {
+      setAccount(null);
+      showAccount(false, retry);
+      return {};
+    }
+    return result;
+  }
+
   function readFavorites() {
     try {
-      const favorites = JSON.parse(localStorage.getItem(FAVORITES_KEY) || '[]');
+      const favorites = JSON.parse(localStorage.getItem(accountKey(FAVORITES_KEY)) || '[]');
       return new Set(Array.isArray(favorites) ? favorites.map(String) : []);
     } catch { return new Set(); }
   }
   function saveFavorites(favorites) {
-    try { localStorage.setItem(FAVORITES_KEY, JSON.stringify([...favorites])); }
+    try { localStorage.setItem(accountKey(FAVORITES_KEY), JSON.stringify([...favorites])); syncAccount({ favoritos: [...favorites] }); }
     catch { showToast('Não foi possível salvar Minha Lista neste navegador.'); }
   }
   function toggleFavorite(key) {
@@ -62,13 +214,13 @@
 
   function readStoredProgress() {
     try {
-      const progress = JSON.parse(localStorage.getItem(READING_PROGRESS_KEY) || 'null');
+      const progress = JSON.parse(localStorage.getItem(accountKey(READING_PROGRESS_KEY)) || 'null');
       return progress && progress.comic_id != null ? progress : null;
     } catch { return null; }
   }
   function readCompletedComics() {
     try {
-      const completed = JSON.parse(localStorage.getItem(READ_COMICS_KEY) || '[]');
+      const completed = JSON.parse(localStorage.getItem(accountKey(READ_COMICS_KEY)) || '[]');
       return new Set(Array.isArray(completed) ? completed.map(String) : []);
     } catch { return new Set(); }
   }
@@ -90,13 +242,18 @@
         page: state.page,
         timestamp: Date.now()
       };
-      localStorage.setItem(READING_PROGRESS_KEY, JSON.stringify(progress));
+      localStorage.setItem(accountKey(READING_PROGRESS_KEY), JSON.stringify(progress));
+      const position = progress.comic_id + ':' + progress.page;
+      if (position !== lastPosition) {
+        lastPosition = position;
+        syncAccount({ progresso: progress });
+      }
       renderContinueReading();
       if (hasReachedEpisodeEnd()) {
         const completed = readCompletedComics();
         if (!completed.has(String(state.current.id))) {
           completed.add(String(state.current.id));
-          localStorage.setItem(READ_COMICS_KEY, JSON.stringify([...completed]));
+          localStorage.setItem(accountKey(READ_COMICS_KEY), JSON.stringify([...completed]));
         }
       }
     } catch {
@@ -199,12 +356,8 @@
     if (seriesResult.error) throw seriesResult.error;
     state.comics = comicsResult.data || [];
     state.series = seriesResult.data || [];
-    const counts = await Promise.all(state.comics.map((comic) =>
-      client.from(config.tables.pages).select('*', { count: 'exact', head: true }).eq(col.page.comicId, comic.id)
-    ));
-    const countError = counts.find((result) => result.error);
-    if (countError) throw countError.error;
-    state.pageCounts = new Map(state.comics.map((comic, index) => [String(comic.id), counts[index].count || 0]));
+    const { data: counts } = await portal('counts');
+    state.pageCounts = new Map(Object.entries(counts || {}));
     renderCategories();
     renderComics();
     renderSeriesMenu();
@@ -354,7 +507,7 @@
         <p class="editorial-card-description">${escapeHtml(synopsis)}</p>
         <p class="editorial-card-count"><strong>${issueCount}</strong> ${issueCount === 1 ? 'Episódio / História' : 'Episódios / Histórias'}${!isSeries && pageCount ? ` · ${pageCount} páginas` : ''}</p>
         <div class="editorial-card-actions">
-          <button type="button" class="primary-button" ${identity}>LER ONLINE</button>
+          <button type="button" class="primary-button" ${firstComic ? `data-comic-open="${escapeHtml(firstComic.id)}"` : identity}>LER ONLINE</button>
           <button type="button" class="secondary-button" ${pdfIdentity}${firstComic ? '' : ' disabled'}>BAIXAR PDF</button>
         </div>
       </article>`;
@@ -413,8 +566,7 @@
       return;
     }
     preview.innerHTML = '<span class="preview-loading">Carregando prévias…</span>';
-    const { data, error } = await client.from(config.tables.pages).select('*')
-      .eq(col.page.comicId, comic.id).order(col.page.number, { ascending: true }).limit(2);
+    const { data, error } = await portal('preview', { comic: String(comic.id) });
     if (token !== state.heroPreviewToken) return;
     if (error) {
       preview.innerHTML = '<span class="preview-loading">Prévia indisponível</span>';
@@ -605,11 +757,13 @@
     return currentIndex >= 0 ? group.comics[currentIndex + 1] || null : null;
   }
   async function downloadSeriesPdf(id) {
+    const retry = () => downloadSeriesPdf(id);
+    if (!requireAccess(retry)) return;
     const comic = state.comics.find((item) => String(item.id) === String(id));
     if (!comic) return;
     try {
-      const { data, error } = await client.from(config.tables.pages).select('*')
-        .eq(col.page.comicId, comic.id).order(col.page.number, { ascending: true });
+      const { data, error } = await fetchPages(id, retry);
+      if (!data && !error) return;
       if (error) throw error;
       if (!data?.length) throw new Error('Este capítulo não tem páginas.');
       const pages = data.map((page) => {
@@ -628,9 +782,12 @@
     }
   }
   async function openComic(id, resumePage = 0) {
+    const retry = () => openComic(id, resumePage);
+    if (!requireAccess(retry)) return;
     const comic = state.comics.find((item) => String(item.id) === String(id));
     if (!comic) return;
-    const { data, error } = await client.from(config.tables.pages).select('*').eq(col.page.comicId, comic.id).order(col.page.number, { ascending: true });
+    const { data, error } = await fetchPages(id, retry);
+    if (!data && !error) return;
     if (error) { showToast(`Não foi possível carregar as páginas: ${error.message}`); return; }
     if (!data || !data.length) { showToast('Este quadrinho ainda não tem páginas publicadas.'); return; }
     pauseAutoScroll();
@@ -948,6 +1105,8 @@
     throw new Error(`Não foi possível carregar uma imagem íntegra após 3 tentativas: ${lastError?.message || 'erro desconhecido'}`);
   }
   async function createPdf(title, pages) {
+    if (!requireAccess(() => createPdf(title, pages))) return;
+    const user = currentUser;
     if (!window.jspdf?.jsPDF) throw new Error('A biblioteca jsPDF não carregou. Verifique a conexão e tente novamente.');
     const { jsPDF } = window.jspdf;
     const pdf = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
@@ -980,6 +1139,7 @@
       }
     }
     const safeTitle = title.replace(/[\\/:*?"<>|]+/g, '-').trim() || 'quadrinho';
+    if (currentUser !== user || !hasFullAccess(user)) return;
     pdf.save(`${safeTitle}.pdf`);
   }
 
@@ -1083,6 +1243,7 @@
     catch (error) { showToast(`Falha ao gerar PDF: ${error.message}`); }
   });
   document.addEventListener('keydown', (event) => {
+    if (dialog.open) return;
     if (event.key === 'Escape') {
       if (!$('series-dialog').classList.contains('hidden')) closeSeriesDialog();
       else if (!$('reader').classList.contains('hidden')) closeReader();
@@ -1099,7 +1260,7 @@
     if (match) openComic(decodeURIComponent(match[1]));
   }
   window.addEventListener('hashchange', openComicFromHash);
-  loadComics().then(openComicFromHash).catch((error) => {
+  Promise.all([loadComics(), restoreAccount().catch(() => showToast('Sessão indisponível.'))]).then(openComicFromHash).catch((error) => {
     $('comic-count').textContent = 'Indisponível';
     $('load-error').textContent = `Não foi possível conectar à biblioteca do Supabase: ${error.message}`;
     $('load-error').classList.remove('hidden');

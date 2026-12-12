@@ -26,9 +26,33 @@
     </nav>
     <div class="header-tools portal-header-tools">
       <label class="search-box"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Buscar quadrinho..." aria-label="Buscar por título ou série"></label>
-      <a class="admin-link" href="admin.html">Admin <span aria-hidden="true">↗</span></a>
+      <div id="guest-actions" class="account-actions"><button id="enter">Entrar</button><button id="join">Criar conta</button></div>
+      <div id="member-actions" class="account-actions" hidden>
+        <span id="member-name"></span><a id="owner-link" href="/admin" hidden>ADMIN • VIP ↗</a><button id="leave">Sair</button>
+      </div>
     </div>
   </header>
+  <dialog id="account-dialog" aria-label="Acesso ao Quadrinhos IA">
+    <button id="account-close" aria-label="Fechar">✕</button>
+    <p class="eyebrow">QUADRINHOS IA</p>
+    <p id="account-invite">Faça login ou crie seu usuário grátis em 5 segundos para ler online e baixar em PDF.</p>
+    <div class="account-tabs"><button id="tab-login">Entrar</button><button id="tab-register">Criar conta grátis</button></div>
+    <form id="account-form">
+      <label>Usuário<input id="account-user" autocomplete="username" required minlength="3" maxlength="80" placeholder="Sem espaços"></label>
+      <label for="account-password">Senha</label>
+      <div class="account-secret">
+        <input id="account-password" type="password" required minlength="4" placeholder="Pelo menos 4 caracteres" autocomplete="current-password">
+        <button type="button" id="show-password" aria-label="Mostrar senha" aria-pressed="false"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12Q12 -3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3"/></svg></button>
+      </div>
+      <div id="account-repeat" hidden>
+        <label>Repetir senha<input id="repeat-password" type="password" autocomplete="new-password" required></label>
+        <p id="password-warning" role="alert"></p>
+        <small>Guarde sua senha. Não há recuperação por e-mail.</small>
+      </div>
+      <p id="account-error" role="alert"></p>
+      <button id="account-submit" class="primary-button">Entrar</button>
+    </form>
+  </dialog>
   <nav class="portal-nav" aria-label="Navegação das séries">
     <div class="series-menu-wrap">
       <button id="series-menu-button" class="series-menu-button" type="button" aria-expanded="false" aria-controls="series-menu-list">☰ MENU DE SÉRIES</button>

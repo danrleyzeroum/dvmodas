@@ -1,7 +1,7 @@
 const MAX_HTML_BYTES = 5 * 1024 * 1024;
 const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
 const MAX_REDIRECTS = 4;
-const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36';
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -111,6 +111,19 @@ function validateTarget(input) {
   return target;
 }
 
+async function fetchHtml(input) {
+  const accept = 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8';
+  try { return await fetchRemote(input, accept); }
+  catch (error) {
+    if (error.status !== 403) throw error;
+    const url = validateTarget(input);
+    if (url.hostname.includes(':') || /^[0-9.]+$/.test(url.hostname)) throw error;
+    url.hostname = url.hostname.startsWith('www.') ? url.hostname.slice(4) : 'www.' + url.hostname;
+    try { return await fetchRemote(url.href, accept); }
+    catch (retryError) { throw retryError.status === 502 ? error : retryError; }
+  }
+}
+
 async function fetchRemote(input, accept, referer, fetchOptions = {}) {
   let target = validateTarget(input);
   let validReferer = referer;
@@ -129,6 +142,7 @@ async function fetchRemote(input, accept, referer, fetchOptions = {}) {
       response = await fetch(target.href, {
         headers: {
           Accept: accept,
+          'Accept-Language': 'pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7',
           'User-Agent': USER_AGENT,
           Referer: validReferer || `${target.origin}/`
         },
@@ -157,6 +171,7 @@ async function fetchRemote(input, accept, referer, fetchOptions = {}) {
     }
     if (!response.ok) {
       await response.body?.cancel();
+      if (response.status === 403 && accept.startsWith('text/html')) throw new ProxyError('A origem bloqueou a varredura (HTTP 403). Use o campo “Adicionar URLs de imagens (uma por linha)”.', 403);
       throw new ProxyError(`O servidor de origem respondeu HTTP ${response.status}.`, 502);
     }
     return { response, url: target };
@@ -344,7 +359,7 @@ function extractSeriesChapters(html, baseUrl) {
 }
 
 export async function scrapePage(input, mode = 'chapter') {
-  const { response, url } = await fetchRemote(input, 'text/html,application/xhtml+xml');
+  const { response, url } = await fetchHtml(input);
   const contentType = (response.headers.get('Content-Type') || '').toLowerCase();
   if (contentType && !contentType.includes('text/html') && !contentType.includes('application/xhtml+xml')) {
     await response.body?.cancel();
@@ -359,7 +374,7 @@ export async function scrapePage(input, mode = 'chapter') {
 }
 
 export async function scrapeIndividualPage(input) {
-  const { response, url } = await fetchRemote(input, 'text/html,application/xhtml+xml');
+  const { response, url } = await fetchHtml(input);
   const contentType = (response.headers.get('Content-Type') || '').toLowerCase();
   if (contentType && !contentType.includes('text/html') && !contentType.includes('application/xhtml+xml')) {
     await response.body?.cancel();
